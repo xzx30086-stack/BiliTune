@@ -1,0 +1,173 @@
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import TASKS, app
+from app.models import AppSettings, TrackDraft, VideoContext
+from app.services import cloud_asr, lyrics, phonetic_aligner
+
+
+def test_phonetic_alignment_handles_homophones_and_intro_noise() -> None:
+    """即使识别把“曼波”听成“慢拨”、把“反方向的钟”听成“泛方想的众”，读音对齐依然精准定位时间轴。"""
+    lines = [
+        "迷迷蒙蒙你给的梦",
+        "出现裂缝隐隐作痛",
+        "陕北曼波说书开唱",
+    ]
+    words = [
+        # 前奏误识别的杂音，半全局对齐应自由跳过
+        {"word": "嗯啊哈", "start": 1.2, "end": 2.0},
+        {"word": "米米梦梦你给得萌", "start": 12.5, "end": 16.0},
+        {"word": "初现列风音音做通", "start": 16.8, "end": 20.5},
+        {"word": "闪北慢拨说舒开长", "start": 22.0, "end": 25.5},
+    ]
+
+    meta = phonetic_aligner.align_lines_to_word_timestamps(lines, words, language="zh")
+    assert len(meta) == 3
+    assert 12000 <= meta[0]["start_ms"] <= 13200
+    assert 16300 <= meta[1]["start_ms"] <= 17500
+    assert 21500 <= meta[2]["start_ms"] <= 22800
+    assert meta[0]["confidence"] in ("high", "medium")
+    assert meta[2]["confidence"] in ("high", "medium")
+    assert not any(m["interpolated"] for m in meta)
+
+
+def test_phonetic_alignment_japanese_kana_and_missing_line_interpolation() -> None:
+    lines = [
+        "あの子が言った",
+        "完全未唱到的插值行",
+        "世界が終わる",
+    ]
+    words = [
+        {"word": "あのこがいった", "start": 5.0, "end": 7.0},
+        {"word": "せかいがおわる", "start": 15.0, "end": 17.5},
+    ]
+    meta = phonetic_aligner.align_lines_to_word_timestamps(lines, words, language="ja")
+    assert len(meta) == 3
+    assert 4800 <= meta[0]["start_ms"] <= 5500
+    assert 14500 <= meta[2]["start_ms"] <= 15500
+    # 中间行严格单调位于两者之间，且低把握度标为 low
+    assert meta[0]["start_ms"] <= meta[1]["start_ms"] <= meta[2]["start_ms"]
+    assert meta[1]["confidence"] == "low"
+
+
+def test_extract_bilingual_pairs_inline_and_alternating_formats() -> None:
+    inline_text = "Hello world ｜ 你好世界\nGoodbye moon | 再见月亮"
+    pairs_inline = lyrics.extract_bilingual_pairs(inline_text, bilingual_mode="auto")
+    assert len(pairs_inline) == 2
+    assert pairs_inline[0] == {"orig": "Hello world", "trans": "你好世界"}
+    assert pairs_inline[1] == {"orig": "Goodbye moon", "trans": "再见月亮"}
+
+    alt_text = (
+        "君の前前前世から\n"
+        "从你的前前前世起\n"
+        "君を探しはじめたよ\n"
+        "我便开始寻觅你\n"
+    )
+    pairs_alt = lyrics.extract_bilingual_pairs(alt_text, bilingual_mode="auto")
+    assert len(pairs_alt) == 2
+    assert pairs_alt[0] == {"orig": "君の前前前世から", "trans": "从你的前前前世起"}
+    assert pairs_alt[1] == {"orig": "君を探しはじめたよ", "trans": "我便开始寻觅你"}
+
+    pairs_none = lyrics.extract_bilingual_pairs(alt_text, bilingual_mode="none")
+    assert len(pairs_none) == 4
+    assert all(p["trans"] == "" for p in pairs_none)
+
+
+@pytest.mark.asyncio
+async def test_cloud_asr_alignment_produces_bilingual_lrc_and_line_meta(tmp_path: Path) -> None:
+    fake_mp3 = tmp_path / "vocal.mp3"
+    fake_mp3.write_bytes(b"ID3FAKE")
+    settings = AppSettings(
+        cloud_asr_enabled=True,
+        cloud_asr_base_url="https://api.example.com/v1",
+        cloud_asr_api_key="sk-test-key",
+        cloud_asr_model="whisper-large-v3-turbo",
+        lyrics_with_translation=True,
+    )
+    pairs = [
+        {"orig": "Hello world", "trans": "你好世界"},
+        {"orig": "See you again", "trans": "再次相见"},
+    ]
+    fake_api_resp = {
+        "language": "en",
+        "words": [
+            {"word": "hello", "start": 3.2, "end": 3.6},
+            {"word": "world", "start": 3.6, "end": 4.1},
+            {"word": "see", "start": 8.0, "end": 8.3},
+            {"word": "you", "start": 8.3, "end": 8.6},
+            {"word": "again", "start": 8.6, "end": 9.1},
+        ],
+    }
+
+    with patch(
+        "app.services.cloud_asr._call_openai_transcriptions",
+        new=AsyncMock(return_value=fake_api_resp),
+    ):
+        res = await cloud_asr.run_cloud_alignment(
+            audio_path=fake_mp3,
+            settings=settings,
+            pairs=pairs,
+            reference_source="LRCLIB",
+            language="en",
+            work_dir=tmp_path,
+            vocal_already_compressed=True,
+        )
+
+    assert res.has_translation is True
+    assert res.aligned_lines == 2
+    assert len(res.line_meta) == 2
+    assert "[00:03.20]Hello world" in res.lrc_text
+    assert "[00:03.20]你好世界" in res.lrc_text
+    assert "[00:08.00]See you again" in res.lrc_text
+    assert "[00:08.00]再次相见" in res.lrc_text
+
+
+def test_stream_task_audio_endpoint(tmp_path: Path) -> None:
+    audio_file = tmp_path / "test_song.m4a"
+    audio_file.write_bytes(b"\x00\x00\x00\x18ftypM4A ")
+
+    task_id = "audio_stream_test_1"
+    TASKS[task_id] = TrackDraft(
+        task_id=task_id,
+        video=VideoContext(bvid="BV1TEST00001", video_title="测试曲目"),
+        raw_audio_path=str(audio_file),
+    )
+    try:
+        client = TestClient(app)
+        resp = client.get(f"/api/tasks/{task_id}/audio")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("audio/mp4")
+        assert resp.content == b"\x00\x00\x00\x18ftypM4A "
+
+        resp_missing = client.get("/api/tasks/nonexistent_task/audio")
+        assert resp_missing.status_code == 404
+    finally:
+        TASKS.pop(task_id, None)
+
+
+def test_worker_split_long_vad_segments_by_energy() -> None:
+    worker_path = Path(__file__).resolve().parents[2] / "plugins" / "aligner_worker" / "worker.py"
+    spec = importlib.util.spec_from_file_location("bilitune_worker_test", worker_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    np = pytest.importorskip("numpy")
+    sr = 16000
+    # 构造 10 秒音频：前 4.5s 有声，4.5s~5.5s 近静音换气，5.5s~10s 有声
+    audio = np.ones(sr * 10, dtype=np.float32) * 0.5
+    audio[int(sr * 4.5) : int(sr * 5.5)] = 0.001
+
+    pieces = mod.split_long_vad_segments_by_energy(
+        audio, sr, [(0, 10000)], max_phrase_ms=6500, min_piece_ms=1600
+    )
+    assert len(pieces) == 2
+    # 切分点应落在 4.5s ~ 5.5s 换气静音谷值附近
+    assert 4300 <= pieces[0][1] <= 5700
+    assert pieces[0][1] == pieces[1][0]

@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+backend/dist/
+backend/build/
+
+# Node / Electron
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+dist_electron/
+release/
+
+# Runtime & Binaries & Temp
+resources/bin/*.exe
+resources/bin/yt-dlp*
+resources/bin/ffmpeg*
+resources/bin/ffprobe*
+.bilitune_data/
+output/
+*.tmp
+*.log
+
+# OS
+.DS_Store
+Thumbs.db

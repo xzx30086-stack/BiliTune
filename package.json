@@ -1,0 +1,72 @@
+{
+  "name": "bilitune",
+  "productName": "BiliTune",
+  "version": "1.0.0",
+  "description": "BiliTune (哔哩拾音) - B站改编曲智能识别、歌词读音打轴与本地音乐库入库桌面工具",
+  "license": "GPL-3.0-or-later",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:frontend": "npm --prefix frontend run build",
+    "build:backend": "pyinstaller --noconfirm backend/bilitune_backend.spec --distpath backend/dist --workpath backend/build",
+    "package:win": "npm run build:frontend && electron-builder --win",
+    "package:mac": "npm run build:frontend && electron-builder --mac",
+    "package:linux": "npm run build:frontend && electron-builder --linux",
+    "start": "electron .",
+    "dev": "electron . --dev"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "org.bilitune.desktop",
+    "productName": "BiliTune",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "frontend/dist",
+        "to": "frontend_dist"
+      },
+      {
+        "from": "backend/dist/bilitune-backend",
+        "to": "backend"
+      },
+      {
+        "from": "plugins/aligner_worker",
+        "to": "plugins/aligner_worker"
+      },
+      {
+        "from": "resources/bin",
+        "to": "bin"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    },
+    "mac": {
+      "category": "public.app-category.music",
+      "target": ["dmg"]
+    },
+    "linux": {
+      "category": "Audio",
+      "target": ["AppImage", "deb"]
+    }
+  }
+}
