@@ -1,7 +1,22 @@
+<p align="center">
+  <img src="resources/icons/icon.png" alt="BiliTune Icon" width="96" />
+</p>
+
 # BiliTune · 哔哩拾音
 
 > **B站改编曲智能识别、歌词读音打轴、封面裁剪与本地音乐库入库桌面工具**
 > 开源许可证：`GPL-3.0-or-later`
+
+## 界面预览
+
+### 主界面（AI 主动识别与人工确认）
+![BiliTune 主界面](docs/screenshots/main_ui.png)
+
+### 歌词打轴与播放校对工作台（三步工作流 · 读音对齐 · 空格手动打轴）
+![歌词打轴与播放校对工作台](docs/screenshots/lyrics_workbench.png)
+
+### 设置页（yt-dlp 应用内双槽热更新）
+![组件与更新设置页](docs/screenshots/settings_components.png)
 
 ## 核心特性
 

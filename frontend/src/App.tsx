@@ -537,7 +537,7 @@ export default function App() {
                   BiliTune · 哔哩拾音
                 </h1>
                 <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-pink-50 text-pink-700 border border-pink-200/60">
-                  M4 歌词对齐与批量
+                  v1.0.0
                 </span>
               </div>
               <p className="text-xs text-slate-500">B站音乐智能标签与本地入库工具</p>

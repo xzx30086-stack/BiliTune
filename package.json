@@ -27,6 +27,7 @@
     },
     "files": [
       "electron/**/*",
+      "resources/icons/**/*",
       "package.json"
     ],
     "extraResources": [
@@ -48,6 +49,7 @@
       }
     ],
     "win": {
+      "icon": "resources/icons/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -61,10 +63,12 @@
       "createDesktopShortcut": true
     },
     "mac": {
+      "icon": "resources/icons/icon.png",
       "category": "public.app-category.music",
       "target": ["dmg"]
     },
     "linux": {
+      "icon": "resources/icons/icon.png",
       "category": "Audio",
       "target": ["AppImage", "deb"]
     }

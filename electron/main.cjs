@@ -309,12 +309,20 @@ function stopBackend() {
 }
 
 async function createWindow() {
+  const iconFile = path.join(
+    __dirname,
+    '..',
+    'resources',
+    'icons',
+    process.platform === 'win32' ? 'icon.ico' : 'icon.png',
+  );
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 1024,
     minHeight: 680,
     title: 'BiliTune (哔哩拾音)',
+    icon: fs.existsSync(iconFile) ? iconFile : undefined,
     autoHideMenuBar: true,
     backgroundColor: '#f8fafc',
     webPreferences: {
