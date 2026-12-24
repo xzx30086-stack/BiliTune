@@ -109,7 +109,10 @@ def _resolve_yt_dlp_cmd() -> tuple[list[str], str, str]:
         except Exception:
             pass
         return [sys.executable, "-m", "yt_dlp"], f"{sys.executable} -m yt_dlp", "venv_module"
-    _, source = _locate_binary_with_source("yt-dlp")
+    try:
+        _, source = _locate_binary_with_source("yt-dlp")
+    except FileNotFoundError:
+        source = "custom"
     return [str(path)], str(path), source
 
 

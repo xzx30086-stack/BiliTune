@@ -13,14 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install backend deps and run pytest
-        run: |
-          pip install -e "./backend[dev]" pypinyin pykakasi
-          pytest backend/tests -q
+      - name: Install system ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - uses: actions/setup-node@v4
         with:
@@ -30,6 +24,15 @@ jobs:
         run: |
           npm --prefix frontend ci
           npm --prefix frontend run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install backend deps and run pytest
+        run: |
+          pip install -e "./backend[dev]" yt-dlp
+          pytest backend/tests -q
 
   release:
     needs: test
