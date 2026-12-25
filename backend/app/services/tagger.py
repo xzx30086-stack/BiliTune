@@ -265,6 +265,59 @@ def write_audio_tags(audio_path: str | Path, payload: TagPayload) -> None:
         raise ValueError(f"不支持写入标签的音频格式: {ext}")
 
 
+def update_audio_lyrics(audio_path: str | Path, lyrics_text: str) -> None:
+    """原地仅更新已有音频文件的内嵌歌词标签（不改动封面、标题、艺术家等其他元数据，不重编码）。"""
+    path = Path(audio_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"目标音频文件不存在: {path}")
+
+    clean_lyrics = (lyrics_text or "").strip()
+    ext = path.suffix.lower()
+
+    if ext in (".m4a", ".mp4"):
+        audio = MP4(path)
+        if audio.tags is None:
+            audio.add_tags()
+        assert audio.tags is not None
+        if clean_lyrics:
+            audio.tags["\xa9lyr"] = [clean_lyrics]
+        else:
+            audio.tags.pop("\xa9lyr", None)
+        audio.save()
+        return
+
+    if ext == ".mp3":
+        try:
+            tags = ID3(path)
+        except ID3NoHeaderError:
+            tags = ID3()
+        tags.delall("USLT")
+        if clean_lyrics:
+            tags.add(USLT(encoding=1, lang="xxx", desc="", text=clean_lyrics))
+        tags.save(path, v2_version=3)
+        return
+
+    if ext == ".flac":
+        audio_flac = FLAC(path)
+        if clean_lyrics:
+            audio_flac["LYRICS"] = [clean_lyrics]
+        else:
+            audio_flac.pop("LYRICS", None)
+        audio_flac.save()
+        return
+
+    if ext in (".opus", ".ogg"):
+        audio_ogg = OggOpus(path) if ext == ".opus" else OggVorbis(path)
+        if clean_lyrics:
+            audio_ogg["LYRICS"] = [clean_lyrics]
+        else:
+            audio_ogg.pop("LYRICS", None)
+        audio_ogg.save()
+        return
+
+    raise ValueError(f"不支持更新歌词的音频格式: {ext}")
+
+
 def _first_str(values: Any) -> str:
     if not values:
         return ""

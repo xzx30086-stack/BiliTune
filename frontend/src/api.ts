@@ -105,6 +105,14 @@ export const api = {
     }`,
   getTaskAudioUrl: (taskId: string) =>
     `${getApiBase()}/api/tasks/${encodeURIComponent(taskId)}/audio`,
+  updateTaskLyrics: (taskId: string, payload: { lyrics_text: string; lyrics_source: string }) =>
+    requestJson<{ task: TrackDraft; updated_file: boolean; updated_lrc: boolean }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/lyrics`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    ),
   previewFilename: (params: {
     track_type?: TrackType;
     original_title: string;

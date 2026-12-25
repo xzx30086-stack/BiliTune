@@ -1044,9 +1044,12 @@ export default function App() {
 
                       <button
                         type="button"
-                        disabled={isDone}
                         onClick={() => setLyricsModalTask(task.task_id)}
-                        title={ed.lyrics_source || task.lyrics_source}
+                        title={
+                          isDone
+                            ? `${ed.lyrics_source || task.lyrics_source}（点击可重新打轴并原地更新已入库文件）`
+                            : ed.lyrics_source || task.lyrics_source
+                        }
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition w-28 justify-center ${
                           ed.lyrics_text.trim()
                             ? 'border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/70'
@@ -1056,7 +1059,9 @@ export default function App() {
                         }`}
                       >
                         <FileText className="w-3.5 h-3.5 shrink-0" />
-                        {ed.lyrics_text.trim()
+                        {isDone
+                          ? '编辑歌词'
+                          : ed.lyrics_text.trim()
                           ? '已有歌词'
                           : task.lyrics_has_candidate
                           ? '有候选歌词'
@@ -1531,7 +1536,8 @@ export default function App() {
           exportLrc={settings?.lyrics_export_lrc ?? false}
           alignerInstalled={Boolean(health?.aligner_installed)}
           cloudAsrEnabled={Boolean(settings?.cloud_asr_enabled && settings?.cloud_asr_api_key?.trim())}
-          hasRawAudio={Boolean(activeLyricsTask.raw_audio_path)}
+          hasRawAudio={Boolean(activeLyricsTask.raw_audio_path || activeLyricsTask.saved_output_path)}
+          isCompleted={activeLyricsTask.status === 'completed'}
           defaultSeparatorModel={settings?.aligner_separator_model}
           defaultTranscribeEngine={settings?.aligner_transcribe_engine}
           defaultAlignEngine={settings?.aligner_align_engine}
@@ -1540,12 +1546,21 @@ export default function App() {
             setSettingsInitialTab('aligner');
             setSettingsOpen(true);
           }}
-          onSave={(nextLyrics, nextSource) =>
+          onSave={async (nextLyrics, nextSource) => {
+            if (activeLyricsTask.status === 'completed') {
+              const res = await api.updateTaskLyrics(activeLyricsTask.task_id, {
+                lyrics_text: nextLyrics,
+                lyrics_source: nextSource,
+              });
+              setTasks((prev) =>
+                prev.map((t) => (t.task_id === res.task.task_id ? res.task : t)),
+              );
+            }
             updateEdit(activeLyricsTask.task_id, {
               lyrics_text: nextLyrics,
               lyrics_source: nextSource,
-            })
-          }
+            });
+          }}
           onClose={() => setLyricsModalTask(null)}
         />
       )}

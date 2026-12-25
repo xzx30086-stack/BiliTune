@@ -51,11 +51,12 @@ interface Props {
   alignerInstalled: boolean;
   cloudAsrEnabled?: boolean;
   hasRawAudio: boolean;
+  isCompleted?: boolean;
   defaultSeparatorModel?: SeparatorModelOption;
   defaultTranscribeEngine?: TranscribeEngine;
   defaultAlignEngine?: AlignEngineOption;
   onOpenAlignerSettings: () => void;
-  onSave: (nextLyrics: string, nextSource: string) => void;
+  onSave: (nextLyrics: string, nextSource: string) => void | Promise<void>;
   onClose: () => void;
 }
 
@@ -119,6 +120,7 @@ export const LyricsModal: React.FC<Props> = ({
   alignerInstalled,
   cloudAsrEnabled = false,
   hasRawAudio,
+  isCompleted = false,
   defaultSeparatorModel,
   defaultTranscribeEngine,
   defaultAlignEngine,
@@ -156,6 +158,7 @@ export const LyricsModal: React.FC<Props> = ({
 
   const [proofreading, setProofreading] = useState(false);
   const [extractingContext, setExtractingContext] = useState(false);
+  const [savingLyrics, setSavingLyrics] = useState(false);
   const [alignProgress, setAlignProgress] = useState<TaskAlignProgress | null>(null);
   const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [toolError, setToolError] = useState<string | null>(null);
@@ -1005,11 +1008,16 @@ export const LyricsModal: React.FC<Props> = ({
         <div className="flex items-center justify-between px-6 py-3 border-t border-slate-100 bg-slate-50/70 shrink-0">
           <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-            <span>确认写入最终音频文件时才会应用此处修改</span>
+            <span>
+              {isCompleted
+                ? '该曲目已入库：点击保存将直接原地更新已入库音频文件的内嵌歌词（不改动封面与音质）'
+                : '确认写入最终音频文件时才会应用此处修改'}
+            </span>
           </div>
           <div className="flex items-center gap-2.5">
             <button
               type="button"
+              disabled={savingLyrics}
               onClick={onClose}
               className="px-4 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 transition"
             >
@@ -1017,13 +1025,23 @@ export const LyricsModal: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                onSave(text, text.trim() ? source || '手动编辑' : '已清空（不写入）');
-                onClose();
+              disabled={savingLyrics}
+              onClick={async () => {
+                setSavingLyrics(true);
+                setToolError(null);
+                try {
+                  await onSave(text, text.trim() ? source || '手动编辑' : '已清空（不写入）');
+                  onClose();
+                } catch (err) {
+                  setToolError(err instanceof Error ? err.message : '保存歌词失败');
+                } finally {
+                  setSavingLyrics(false);
+                }
               }}
-              className="px-5 py-1.5 rounded-xl bg-pink-600 hover:bg-pink-700 text-white text-xs font-medium shadow-sm transition"
+              className="px-5 py-1.5 rounded-xl bg-pink-600 hover:bg-pink-700 disabled:opacity-50 text-white text-xs font-medium shadow-sm inline-flex items-center gap-1.5 transition"
             >
-              应用歌词修改
+              {savingLyrics && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {isCompleted ? '保存并更新入库文件' : '应用歌词修改'}
             </button>
           </div>
         </div>

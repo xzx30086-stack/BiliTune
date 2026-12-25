@@ -841,14 +841,24 @@ async def cover_preview_endpoint(
     return Response(content=COVER_CACHE[cache_key], media_type="image/jpeg")
 
 
+def _resolve_task_audio_path(draft: TrackDraft) -> Optional[Path]:
+    """优先使用原始临时音频，若已入库或临时文件已清理则回退到已保存的音乐库音频文件。"""
+    for raw_p in (draft.raw_audio_path, draft.saved_output_path):
+        if raw_p:
+            p = Path(raw_p)
+            if p.is_file():
+                return p
+    return None
+
+
 @app.get("/api/tasks/{task_id}/audio")
 async def stream_task_audio_endpoint(task_id: str) -> FileResponse:
-    """流式输出任务原始音频（原生支持 HTTP Range 拖动跳转），供歌词校对与手动打轴播放使用。"""
+    """流式输出任务音频（原生支持 HTTP Range 拖动跳转），已入库任务也可继续试听校对。"""
     draft = TASKS.get(task_id)
-    if not draft or not draft.raw_audio_path:
-        raise HTTPException(status_code=404, detail="音频文件尚未就绪")
-    audio_path = Path(draft.raw_audio_path)
-    if not audio_path.is_file():
+    if not draft:
+        raise HTTPException(status_code=404, detail="找不到该任务")
+    audio_path = _resolve_task_audio_path(draft)
+    if audio_path is None:
         raise HTTPException(status_code=404, detail="音频文件不存在")
 
     ext = audio_path.suffix.lower()
@@ -864,6 +874,73 @@ async def stream_task_audio_endpoint(task_id: str) -> FileResponse:
     }
     media_type = mime_map.get(ext, "application/octet-stream")
     return FileResponse(path=str(audio_path), media_type=media_type, filename=audio_path.name)
+
+
+class UpdateTaskLyricsRequest(BaseModel):
+    lyrics_text: str = ""
+    lyrics_source: str = ""
+
+
+@app.put("/api/tasks/{task_id}/lyrics")
+async def update_task_lyrics_endpoint(task_id: str, req: UpdateTaskLyricsRequest) -> dict:
+    """更新任务歌词；若该任务已写入音乐库，同步原地无损更新已入库音频文件的内嵌歌词与同名 .lrc。"""
+    draft = TASKS.get(task_id)
+    if not draft:
+        raise HTTPException(status_code=404, detail="找不到该任务")
+
+    settings = load_settings()
+    draft.lyrics_text = req.lyrics_text
+    draft.lyrics_source = req.lyrics_source or (
+        "手动编辑" if req.lyrics_text.strip() else "已清空（不写入）"
+    )
+
+    updated_file = False
+    updated_lrc = False
+    if draft.status == "completed" and draft.saved_output_path:
+        saved_audio = Path(draft.saved_output_path)
+        if not saved_audio.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=f"已入库音频文件不存在或已被移动：{saved_audio}",
+            )
+        if settings.lyrics_embed:
+            try:
+                await asyncio.to_thread(
+                    tagger.update_audio_lyrics,
+                    saved_audio,
+                    req.lyrics_text,
+                )
+                updated_file = True
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"更新已入库音频内嵌歌词失败：{exc}",
+                ) from exc
+
+        lrc_path = (
+            Path(draft.saved_lrc_path)
+            if draft.saved_lrc_path
+            else saved_audio.with_suffix(".lrc")
+        )
+        if settings.lyrics_export_lrc or lrc_path.is_file():
+            if req.lyrics_text.strip():
+                lrc_path.write_text(req.lyrics_text.strip() + "\n", encoding="utf-8")
+                draft.saved_lrc_path = str(lrc_path)
+                updated_lrc = True
+            elif lrc_path.is_file():
+                try:
+                    lrc_path.unlink()
+                except OSError:
+                    pass
+                draft.saved_lrc_path = ""
+                updated_lrc = True
+
+    _persist_tasks()
+    return {
+        "task": draft.model_dump(),
+        "updated_file": updated_file,
+        "updated_lrc": updated_lrc,
+    }
 
 
 @app.post("/api/tasks/{task_id}/confirm", response_model=TrackDraft)
@@ -1431,8 +1508,9 @@ async def align_task_lyrics_endpoint(
     draft = TASKS.get(task_id)
     if not draft:
         raise HTTPException(status_code=404, detail="找不到该任务")
-    if not draft.raw_audio_path or not Path(draft.raw_audio_path).exists():
-        raise HTTPException(status_code=400, detail="原始音频文件不存在，无法执行对齐或识别")
+    resolved_audio = _resolve_task_audio_path(draft)
+    if resolved_audio is None:
+        raise HTTPException(status_code=400, detail="音频文件不存在，无法执行对齐或识别")
 
     settings = load_settings()
     chosen_engine = req.align_engine or settings.aligner_align_engine
@@ -1469,7 +1547,7 @@ async def align_task_lyrics_endpoint(
     try:
         res = await aligner_host.run_align_job(
             mode=req.mode,
-            audio_path=draft.raw_audio_path,
+            audio_path=str(resolved_audio),
             settings=settings,
             reference_lrc=ref_lrc,
             reference_source=ref_source,

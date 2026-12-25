@@ -242,3 +242,60 @@ def test_ai_correct_and_global_up_rule_memory(tmp_path: Path, monkeypatch: pytes
             assert any(r["uploader_mid"] == 522067092 and "司凤版" in r["rule_note"] for r in up_list)
     finally:
         TASKS.pop(task_id, None)
+
+
+def test_update_lyrics_on_completed_task_updates_saved_mp3_and_lrc(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    from app.services import downloader, tagger
+    from app.models import TagPayload
+
+    monkeypatch.setenv("BILITUNE_DATA_DIR", str(tmp_path / "data"))
+    ffmpeg_bin = downloader.resolve_binary("ffmpeg")
+    saved_mp3 = tmp_path / "demo_saved.mp3"
+    subprocess.run(
+        [
+            str(ffmpeg_bin), "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+            "-t", "1", "-q:a", "9", str(saved_mp3),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    tagger.write_audio_tags(
+        saved_mp3,
+        TagPayload(title="测试曲", artist="UP主; 原唱", lyrics="[00:01.00]旧歌词"),
+    )
+    saved_lrc = saved_mp3.with_suffix(".lrc")
+    saved_lrc.write_text("[00:01.00]旧歌词\n", encoding="utf-8")
+
+    task_id = "completed_lyrics_edit_1"
+    TASKS[task_id] = TrackDraft(
+        task_id=task_id,
+        status="completed",
+        video=VideoContext(bvid="BV1COMP12345", video_title="测试曲"),
+        saved_output_path=str(saved_mp3),
+        saved_lrc_path=str(saved_lrc),
+        lyrics_text="[00:01.00]旧歌词",
+    )
+    try:
+        client = TestClient(app)
+        resp = client.put(
+            f"/api/tasks/{task_id}/lyrics",
+            json={
+                "lyrics_text": "[00:02.50]新校对歌词",
+                "lyrics_source": "手动校对",
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["updated_file"] is True
+        assert body["updated_lrc"] is True
+
+        summary = tagger.read_audio_tags_summary(saved_mp3)
+        assert summary["title"] == "测试曲"
+        assert summary["artist"] == "UP主; 原唱"
+        assert summary["lyrics"] == "[00:02.50]新校对歌词"
+        assert saved_lrc.read_text(encoding="utf-8").strip() == "[00:02.50]新校对歌词"
+    finally:
+        TASKS.pop(task_id, None)
