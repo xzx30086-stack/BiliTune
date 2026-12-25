@@ -393,6 +393,22 @@ ipcMain.handle('dialog:selectDirectory', async (_event, defaultPath) => {
   return result.filePaths[0];
 });
 
+ipcMain.handle('dialog:selectAudioFile', async (_event, defaultPath) => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '定位已入库的音频文件新位置',
+    defaultPath: defaultPath || undefined,
+    properties: ['openFile'],
+    filters: [
+      { name: '音频文件', extensions: ['m4a', 'mp3', 'flac', 'opus', 'ogg', 'mp4'] },
+      { name: '所有文件', extensions: ['*'] },
+    ],
+  });
+  if (result.canceled || !result.filePaths.length) {
+    return null;
+  }
+  return result.filePaths[0];
+});
+
 ipcMain.handle('shell:showItemInFolder', async (_event, targetPath) => {
   if (targetPath && fs.existsSync(targetPath)) {
     shell.showItemInFolder(targetPath);

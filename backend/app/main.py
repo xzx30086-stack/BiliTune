@@ -943,6 +943,54 @@ async def update_task_lyrics_endpoint(task_id: str, req: UpdateTaskLyricsRequest
     }
 
 
+class RelocateOutputPathRequest(BaseModel):
+    path: str
+
+
+@app.put("/api/tasks/{task_id}/output-path")
+async def relocate_task_output_path_endpoint(
+    task_id: str,
+    req: RelocateOutputPathRequest,
+) -> dict:
+    """重新指定已入库曲目的本地音频文件新位置，并同步更新去重记录。"""
+    draft = TASKS.get(task_id)
+    if not draft:
+        raise HTTPException(status_code=404, detail="找不到该任务")
+
+    raw_path = (req.path or "").strip().strip('"').strip("'")
+    if not raw_path:
+        raise HTTPException(status_code=400, detail="请提供新的音频文件路径")
+
+    new_path = Path(raw_path).resolve()
+    if not new_path.is_file():
+        raise HTTPException(status_code=404, detail=f"找不到指定文件：{new_path}")
+
+    allowed_exts = {".m4a", ".mp4", ".mp3", ".flac", ".opus", ".ogg"}
+    if new_path.suffix.lower() not in allowed_exts:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的音频文件格式：{new_path.suffix or '无后缀'}",
+        )
+
+    draft.saved_output_path = str(new_path)
+    sibling_lrc = new_path.with_suffix(".lrc")
+    draft.saved_lrc_path = str(sibling_lrc) if sibling_lrc.is_file() else ""
+    _persist_tasks()
+
+    # 若去重记录中存在该曲目，同步更新其最新路径
+    existing_rec = ingest_registry.get_record(draft.video.bvid, draft.video.page)
+    if existing_rec is not None:
+        ingest_registry.mark_ingested(
+            draft.video.bvid,
+            draft.video.page,
+            title=existing_rec.title,
+            artist=existing_rec.artist,
+            output_path=str(new_path),
+        )
+
+    return {"task": draft.model_dump()}
+
+
 @app.post("/api/tasks/{task_id}/confirm", response_model=TrackDraft)
 async def confirm_task_endpoint(task_id: str, req: ConfirmTrackRequest) -> TrackDraft:
     draft = TASKS.get(task_id)

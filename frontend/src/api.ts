@@ -113,6 +113,11 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+  relocateTaskOutputPath: (taskId: string, path: string) =>
+    requestJson<{ task: TrackDraft }>(`/api/tasks/${encodeURIComponent(taskId)}/output-path`, {
+      method: 'PUT',
+      body: JSON.stringify({ path }),
+    }),
   previewFilename: (params: {
     track_type?: TrackType;
     original_title: string;

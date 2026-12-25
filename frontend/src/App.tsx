@@ -497,6 +497,30 @@ export default function App() {
     await api.revealFileOnServer(filePath).catch(() => {});
   };
 
+  const handleRelocateSavedFile = async (task: TrackDraft): Promise<boolean> => {
+    let picked: string | null = null;
+    if (window.bilituneDesktop?.selectAudioFile) {
+      picked = await window.bilituneDesktop.selectAudioFile(
+        task.saved_output_path || settings?.output_dir,
+      );
+    } else {
+      const manual = window.prompt(
+        '请输入该曲目移动后的音频文件完整路径：',
+        task.saved_output_path || '',
+      );
+      picked = manual ? manual.trim() : null;
+    }
+    if (!picked) return false;
+    try {
+      const res = await api.relocateTaskOutputPath(task.task_id, picked);
+      setTasks((prev) => prev.map((t) => (t.task_id === res.task.task_id ? res.task : t)));
+      return true;
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : '定位新文件失败');
+      return false;
+    }
+  };
+
   const handleOpenExternal = (url: string) => {
     if (!url) return;
     if (window.bilituneDesktop?.openExternal) {
@@ -1430,13 +1454,23 @@ export default function App() {
 
                         <div className="flex items-center gap-2 ml-auto">
                           {isDone && task.saved_output_path ? (
-                            <button
-                              type="button"
-                              onClick={() => handleRevealFile(task.saved_output_path)}
-                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition"
-                            >
-                              <FolderCheck className="w-4 h-4" /> 在文件夹中定位文件
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleRelocateSavedFile(task)}
+                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200 text-xs font-medium transition"
+                                title="若已将音乐文件移动到其他目录，点击重新关联新位置"
+                              >
+                                定位新位置
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRevealFile(task.saved_output_path)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition"
+                              >
+                                <FolderCheck className="w-4 h-4" /> 打开所在位置
+                              </button>
+                            </>
                           ) : (
                             <button
                               type="button"
@@ -1546,6 +1580,7 @@ export default function App() {
             setSettingsInitialTab('aligner');
             setSettingsOpen(true);
           }}
+          onRelocateAudio={() => handleRelocateSavedFile(activeLyricsTask)}
           onSave={async (nextLyrics, nextSource) => {
             if (activeLyricsTask.status === 'completed') {
               const res = await api.updateTaskLyrics(activeLyricsTask.task_id, {

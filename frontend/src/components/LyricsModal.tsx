@@ -56,6 +56,7 @@ interface Props {
   defaultTranscribeEngine?: TranscribeEngine;
   defaultAlignEngine?: AlignEngineOption;
   onOpenAlignerSettings: () => void;
+  onRelocateAudio?: () => Promise<boolean>;
   onSave: (nextLyrics: string, nextSource: string) => void | Promise<void>;
   onClose: () => void;
 }
@@ -125,6 +126,7 @@ export const LyricsModal: React.FC<Props> = ({
   defaultTranscribeEngine,
   defaultAlignEngine,
   onOpenAlignerSettings,
+  onRelocateAudio,
   onSave,
   onClose,
 }) => {
@@ -592,8 +594,23 @@ export const LyricsModal: React.FC<Props> = ({
           {/* 右侧：三步工作流面板 */}
           <aside className="w-full lg:w-[410px] shrink-0 bg-slate-50/60 p-4 overflow-y-auto space-y-4">
             {toolError && (
-              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs">
-                {toolError}
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs space-y-2">
+                <div>{toolError}</div>
+                {isCompleted && onRelocateAudio && /不存在|已被移动/.test(toolError) && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await onRelocateAudio();
+                      if (ok) {
+                        setToolError(null);
+                        setAiNotice('已重新关联文件新位置，请再次点击右下角「保存并更新入库文件」。');
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-red-100 border border-red-300 text-red-700 text-[11px] font-medium transition"
+                  >
+                    定位文件新位置…
+                  </button>
+                )}
               </div>
             )}
 

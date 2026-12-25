@@ -297,5 +297,33 @@ def test_update_lyrics_on_completed_task_updates_saved_mp3_and_lrc(
         assert summary["artist"] == "UP主; 原唱"
         assert summary["lyrics"] == "[00:02.50]新校对歌词"
         assert saved_lrc.read_text(encoding="utf-8").strip() == "[00:02.50]新校对歌词"
+
+        # 模拟用户将音频移动至新目录并重新定位
+        moved_dir = tmp_path / "moved_music"
+        moved_dir.mkdir()
+        moved_mp3 = moved_dir / "demo_moved.mp3"
+        saved_mp3.replace(moved_mp3)
+
+        # 旧路径已失效，应返回 404 提示
+        resp_missing = client.put(
+            f"/api/tasks/{task_id}/lyrics",
+            json={"lyrics_text": "[00:03.00]再次修改", "lyrics_source": "手动校对"},
+        )
+        assert resp_missing.status_code == 404
+
+        # 重新定位新路径后，再次保存歌词应成功原地更新新文件
+        resp_reloc = client.put(
+            f"/api/tasks/{task_id}/output-path",
+            json={"path": str(moved_mp3)},
+        )
+        assert resp_reloc.status_code == 200
+        assert Path(resp_reloc.json()["task"]["saved_output_path"]) == moved_mp3.resolve()
+
+        resp_again = client.put(
+            f"/api/tasks/{task_id}/lyrics",
+            json={"lyrics_text": "[00:03.00]再次修改", "lyrics_source": "手动校对"},
+        )
+        assert resp_again.status_code == 200
+        assert tagger.read_audio_tags_summary(moved_mp3)["lyrics"] == "[00:03.00]再次修改"
     finally:
         TASKS.pop(task_id, None)

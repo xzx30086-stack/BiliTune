@@ -411,6 +411,7 @@ declare global {
     bilituneDesktop?: {
       backendBaseUrl: string;
       selectDirectory: (defaultPath?: string) => Promise<string | null>;
+      selectAudioFile?: (defaultPath?: string) => Promise<string | null>;
       showItemInFolder: (targetPath: string) => Promise<boolean>;
       openExternal: (url: string) => Promise<boolean>;
       onClipboardLink?: (callback: (text: string) => void) => () => void;
