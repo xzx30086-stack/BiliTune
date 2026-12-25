@@ -488,13 +488,21 @@ export default function App() {
     }
   };
 
-  const handleRevealFile = async (filePath: string) => {
+  const handleRevealFile = async (task: TrackDraft) => {
+    const filePath = task.saved_output_path;
     if (!filePath) return;
     if (window.bilituneDesktop?.showItemInFolder) {
       const ok = await window.bilituneDesktop.showItemInFolder(filePath);
       if (ok) return;
+      // 文件已被移动或不存在，自动弹出定位新文件位置
+      await handleRelocateSavedFile(task);
+      return;
     }
-    await api.revealFileOnServer(filePath).catch(() => {});
+    try {
+      await api.revealFileOnServer(filePath);
+    } catch {
+      await handleRelocateSavedFile(task);
+    }
   };
 
   const handleRelocateSavedFile = async (task: TrackDraft): Promise<boolean> => {
@@ -1454,23 +1462,13 @@ export default function App() {
 
                         <div className="flex items-center gap-2 ml-auto">
                           {isDone && task.saved_output_path ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleRelocateSavedFile(task)}
-                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200 text-xs font-medium transition"
-                                title="若已将音乐文件移动到其他目录，点击重新关联新位置"
-                              >
-                                定位新位置
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRevealFile(task.saved_output_path)}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition"
-                              >
-                                <FolderCheck className="w-4 h-4" /> 打开所在位置
-                              </button>
-                            </>
+                            <button
+                              type="button"
+                              onClick={() => handleRevealFile(task)}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition"
+                            >
+                              <FolderCheck className="w-4 h-4" /> 打开所在位置
+                            </button>
                           ) : (
                             <button
                               type="button"

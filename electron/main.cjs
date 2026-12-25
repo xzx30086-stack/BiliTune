@@ -378,6 +378,11 @@ async function createWindow() {
       ? process.env.VITE_DEV_SERVER_URL
       : `${BACKEND_URL}/`;
   appendLog(`Loading UI URL: ${targetUrl}`);
+  try {
+    await mainWindow.webContents.session.clearCache();
+  } catch {
+    // ignore cache clear error
+  }
   await mainWindow.loadURL(targetUrl);
   startClipboardWatcher();
 }
