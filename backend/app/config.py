@@ -2,8 +2,25 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import uuid
 from pathlib import Path
 from app.models import AppSettings
+
+
+def atomic_write_text(path: Path, content: str, encoding: str = "utf-8") -> None:
+    """使用同目录临时文件 + 原子替换落盘，避免异常退出导致 JSON 截断损坏。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        tmp.write_text(content, encoding=encoding)
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def get_project_root() -> Path:
@@ -51,9 +68,21 @@ def get_bundled_bin_dir() -> Path:
 
 
 def get_default_output_dir() -> Path:
-    p = get_project_root() / "output"
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    env_out = os.environ.get("BILITUNE_DEFAULT_OUTPUT_DIR", "").strip()
+    if env_out:
+        p = Path(env_out)
+    elif getattr(sys, "frozen", False):
+        # PyInstaller 打包态默认输出至用户音乐目录，绝不写入只读安装目录
+        p = Path.home() / "Music" / "BiliTune"
+    else:
+        p = get_project_root() / "output"
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+    except OSError:
+        fallback = get_data_dir() / "output"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
 
 def get_settings_path() -> Path:
@@ -95,8 +124,8 @@ def save_settings(settings: AppSettings) -> AppSettings:
     if not settings.output_dir.strip():
         settings.output_dir = str(get_default_output_dir())
     path = get_settings_path()
-    path.write_text(
+    atomic_write_text(
+        path,
         json.dumps(settings.model_dump(), ensure_ascii=False, indent=2),
-        encoding="utf-8",
     )
     return settings

@@ -102,8 +102,37 @@ def get_template_worker_path() -> Path:
     return dev_path
 
 
+def get_template_phonetic_aligner_path() -> Optional[Path]:
+    """定位 `phonetic_aligner.py` 源文件（兼容源码态与 PyInstaller 打包态）供隔离 Worker 子进程直接导入。"""
+    candidates: list[Path] = [
+        Path(__file__).resolve().parent / "phonetic_aligner.py",
+        get_project_root() / "backend" / "app" / "services" / "phonetic_aligner.py",
+        Path(sys.executable).resolve().parent.parent / "plugins" / "aligner_worker" / "phonetic_aligner.py",
+    ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.insert(0, Path(meipass) / "app" / "services" / "phonetic_aligner.py")
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
 def get_worker_script_path() -> Path:
     return get_aligner_dir() / "worker.py"
+
+
+def _sync_worker_scripts() -> Path:
+    """将最新 worker.py 与 phonetic_aligner.py 同步至插件目录，确保打包后隔离 Python 3.12 环境可直接导入。"""
+    worker_py = get_worker_script_path()
+    worker_py.parent.mkdir(parents=True, exist_ok=True)
+    tpl = get_template_worker_path()
+    if tpl.is_file():
+        shutil.copy2(tpl, worker_py)
+    phonetic_tpl = get_template_phonetic_aligner_path()
+    if phonetic_tpl is not None and phonetic_tpl.is_file():
+        shutil.copy2(phonetic_tpl, get_aligner_dir() / "phonetic_aligner.py")
+    return worker_py
 
 
 def _read_manifest() -> dict[str, Any]:
@@ -688,11 +717,9 @@ async def _install_worker(
         except Exception:
             pass
 
-        # 拷贝 worker.py 模板并写入 manifest.json
+        # 拷贝 worker.py 与 phonetic_aligner.py 模板并写入 manifest.json
         _update_install_state(stage="finalizing", progress=96, message="正在写入组件清单…")
-        tpl = get_template_worker_path()
-        if tpl.is_file():
-            shutil.copy2(tpl, get_worker_script_path())
+        _sync_worker_scripts()
 
         manifest = {
             "version": ALIGNER_PLUGIN_VERSION,
@@ -898,12 +925,8 @@ async def run_align_job(
     if py_exe is None:
         raise RuntimeError("本地对齐组件的 Python 运行时缺失，请重新安装组件。")
 
-    # 始终将最新模板同步至插件目录以便兼容补丁
-    tpl = get_template_worker_path()
-    worker_py = get_worker_script_path()
-    if tpl.is_file():
-        worker_py.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(tpl, worker_py)
+    # 始终将最新 worker.py 与 phonetic_aligner.py 同步至插件目录以便兼容补丁与打包态运行
+    worker_py = _sync_worker_scripts()
     if not worker_py.is_file():
         raise RuntimeError("缺少 aligner worker.py 执行脚本。")
 
@@ -922,7 +945,8 @@ async def run_align_job(
     models_dir = get_models_dir()
     models_dir.mkdir(parents=True, exist_ok=True)
 
-    phonetic_dir = str(Path(__file__).resolve().parent)
+    synced_phonetic = get_aligner_dir() / "phonetic_aligner.py"
+    phonetic_dir = str(get_aligner_dir()) if synced_phonetic.is_file() else str(Path(__file__).resolve().parent)
 
     job_payload = {
         "mode": mode,
@@ -1079,11 +1103,7 @@ async def _run_local_separate_only(
     py_exe = get_runtime_python()
     if py_exe is None:
         return
-    tpl = get_template_worker_path()
-    worker_py = get_worker_script_path()
-    if tpl.is_file():
-        worker_py.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(tpl, worker_py)
+    worker_py = _sync_worker_scripts()
     if not worker_py.is_file():
         return
 

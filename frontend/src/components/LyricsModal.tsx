@@ -62,6 +62,7 @@ interface Props {
 }
 
 const LRC_TAG_RE = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+const LRC_TAG_TEST_RE = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/;
 
 function shiftLrcText(raw: string, offsetMs: number): string {
   if (!raw || offsetMs === 0) return raw;
@@ -169,7 +170,7 @@ export const LyricsModal: React.FC<Props> = ({
     if (open) {
       setText(lyricsText);
       setSource(lyricsSource);
-      setViewMode(lyricsText.trim() && LRC_TAG_RE.test(lyricsText) ? 'sync' : 'raw');
+      setViewMode(lyricsText.trim() && LRC_TAG_TEST_RE.test(lyricsText) ? 'sync' : 'raw');
       setLineMeta([]);
       setAskOrigRefOpen(false);
       setSearchTitle(defaultTitle);

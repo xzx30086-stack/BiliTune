@@ -27,7 +27,8 @@ interface Props {
   onChangeLrc: (nextLrc: string) => void;
 }
 
-const SINGLE_LINE_TS_RE = /^\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\](.*)$/;
+const LRC_META_LINE_RE = /^\[(ti|ar|al|by|offset|re|ve|length):/i;
+const MULTI_TAG_RE = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 
 export function formatMsToLrc(ms: number): string {
   const totalCs = Math.max(0, Math.round(ms / 10));
@@ -46,36 +47,51 @@ function formatMsShort(ms: number): string {
   return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}.${String(cc).padStart(2, '0')}`;
 }
 
+function parseTagToMs(mStr: string, sStr: string, fStr?: string): number {
+  const mins = parseInt(mStr, 10);
+  const secs = parseInt(sStr, 10);
+  let frac = 0;
+  if (fStr) {
+    if (fStr.length === 1) frac = parseInt(fStr, 10) * 100;
+    else if (fStr.length === 2) frac = parseInt(fStr, 10) * 10;
+    else frac = parseInt(fStr.slice(0, 3), 10);
+  }
+  return Math.max(0, mins * 60000 + secs * 1000 + frac);
+}
+
 function parseLrcToRows(raw: string): ParsedRow[] {
   if (!raw) return [];
   const lines = raw.split(/\r?\n/);
   const rows: ParsedRow[] = [];
-  lines.forEach((line, idx) => {
+  let hasMultiTag = false;
+  let nextId = 0;
+
+  lines.forEach((line) => {
     const trimmed = line.trim();
-    if (!trimmed) return;
-    const m = SINGLE_LINE_TS_RE.exec(trimmed);
-    if (m) {
-      const mins = parseInt(m[1], 10);
-      const secs = parseInt(m[2], 10);
-      let frac = 0;
-      if (m[3]) {
-        if (m[3].length === 1) frac = parseInt(m[3], 10) * 100;
-        else if (m[3].length === 2) frac = parseInt(m[3], 10) * 10;
-        else frac = parseInt(m[3].slice(0, 3), 10);
+    if (!trimmed || LRC_META_LINE_RE.test(trimmed)) return;
+    const matches = Array.from(trimmed.matchAll(MULTI_TAG_RE));
+    if (matches.length > 0) {
+      if (matches.length > 1) hasMultiTag = true;
+      const body = trimmed.replace(MULTI_TAG_RE, '').trim();
+      for (const m of matches) {
+        rows.push({
+          id: nextId++,
+          timeMs: parseTagToMs(m[1], m[2], m[3]),
+          text: body,
+        });
       }
-      rows.push({
-        id: idx,
-        timeMs: Math.max(0, mins * 60000 + secs * 1000 + frac),
-        text: m[4].trim(),
-      });
     } else {
       rows.push({
-        id: idx,
+        id: nextId++,
         timeMs: null,
         text: trimmed,
       });
     }
   });
+
+  if (hasMultiTag && rows.every((r) => r.timeMs !== null)) {
+    rows.sort((a, b) => (a.timeMs as number) - (b.timeMs as number));
+  }
   return rows;
 }
 

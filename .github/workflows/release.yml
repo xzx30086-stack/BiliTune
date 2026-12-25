@@ -71,18 +71,105 @@ jobs:
 
       - name: Install Python backend & PyInstaller
         run: |
-          pip install -e ./backend pypinyin pykakasi pyinstaller
+          pip install -e ./backend pyinstaller
 
       - name: Build backend Sidecar
         run: |
           pyinstaller --noconfirm backend/bilitune_backend.spec --distpath backend/dist --workpath backend/build
 
-      - name: Fetch baseline yt-dlp binary
+      - name: Fetch and verify baseline yt-dlp & ffmpeg binaries
         shell: bash
+        env:
+          YTDLP_ASSET: ${{ matrix.ytdlp_asset }}
+          YTDLP_DEST: ${{ matrix.ytdlp_dest }}
         run: |
-          mkdir -p resources/bin
-          curl -fSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/${{ matrix.ytdlp_asset }}" -o "${{ matrix.ytdlp_dest }}"
-          chmod +x "${{ matrix.ytdlp_dest }}" || true
+          python - <<'PY'
+          import hashlib, os, platform, shutil, stat, subprocess, sys, tarfile, tempfile, urllib.request, zipfile
+          from pathlib import Path
+
+          bin_dir = Path("resources/bin")
+          bin_dir.mkdir(parents=True, exist_ok=True)
+
+          def download(url: str, dest: Path) -> None:
+              req = urllib.request.Request(url, headers={"User-Agent": "BiliTune-Release-CI"})
+              with urllib.request.urlopen(req, timeout=180) as resp, dest.open("wb") as fh:
+                  shutil.copyfileobj(resp, fh)
+
+          # 1. 下载并强制校验官方 yt-dlp SHA2-256SUMS
+          ytdlp_asset = os.environ["YTDLP_ASSET"]
+          ytdlp_dest = Path(os.environ["YTDLP_DEST"])
+          base_url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download"
+          with tempfile.TemporaryDirectory() as tmp:
+              tmp_dir = Path(tmp)
+              sums_file = tmp_dir / "SHA2-256SUMS"
+              download(f"{base_url}/SHA2-256SUMS", sums_file)
+              expected_sha = ""
+              for line in sums_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                  parts = line.strip().split()
+                  if len(parts) >= 2 and parts[-1].lstrip("*") == ytdlp_asset:
+                      expected_sha = parts[0].lower()
+                      break
+              if len(expected_sha) != 64:
+                  raise RuntimeError(f"Failed to locate SHA-256 for {ytdlp_asset}")
+
+              download(f"{base_url}/{ytdlp_asset}", ytdlp_dest)
+              actual_sha = hashlib.sha256(ytdlp_dest.read_bytes()).hexdigest().lower()
+              if actual_sha != expected_sha:
+                  raise RuntimeError(f"yt-dlp SHA-256 mismatch: expected {expected_sha}, got {actual_sha}")
+              if sys.platform != "win32":
+                  ytdlp_dest.chmod(ytdlp_dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+              # 2. 下载各平台静态 FFmpeg（GPL 构建与本项目 GPL-3.0-or-later 兼容）
+              if sys.platform == "win32":
+                  ffmpeg_dest = bin_dir / "ffmpeg.exe"
+                  arc = tmp_dir / "ffmpeg.zip"
+                  download(
+                      "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+                      arc,
+                  )
+                  with zipfile.ZipFile(arc) as zf:
+                      hit = next((m for m in zf.namelist() if m.endswith("/bin/ffmpeg.exe") or m == "ffmpeg.exe"), None)
+                      if not hit:
+                          raise RuntimeError("ffmpeg.exe not found in archive")
+                      with zf.open(hit) as src, ffmpeg_dest.open("wb") as dst:
+                          shutil.copyfileobj(src, dst)
+              elif sys.platform == "darwin":
+                  ffmpeg_dest = bin_dir / "ffmpeg"
+                  mach = platform.machine().lower()
+                  arch = "arm64" if mach in ("arm64", "aarch64") else "amd64"
+                  arc = tmp_dir / "ffmpeg.zip"
+                  download(
+                      f"https://ffmpeg.martin-riedl.de/redirect/latest/macos/{arch}/release/ffmpeg.zip",
+                      arc,
+                  )
+                  with zipfile.ZipFile(arc) as zf:
+                      hit = next((m for m in zf.namelist() if m.endswith("/ffmpeg") or m == "ffmpeg"), None)
+                      if not hit:
+                          raise RuntimeError("ffmpeg binary not found in macOS archive")
+                      with zf.open(hit) as src, ffmpeg_dest.open("wb") as dst:
+                          shutil.copyfileobj(src, dst)
+                  ffmpeg_dest.chmod(ffmpeg_dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+              else:
+                  ffmpeg_dest = bin_dir / "ffmpeg"
+                  arc = tmp_dir / "ffmpeg.tar.xz"
+                  download(
+                      "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
+                      arc,
+                  )
+                  with tarfile.open(arc, "r:xz") as tf:
+                      member = next((m for m in tf.getmembers() if m.name.endswith("/bin/ffmpeg")), None)
+                      if member is None:
+                          raise RuntimeError("ffmpeg binary not found in Linux archive")
+                      src = tf.extractfile(member)
+                      assert src is not None
+                      with src, ffmpeg_dest.open("wb") as dst:
+                          shutil.copyfileobj(src, dst)
+                  ffmpeg_dest.chmod(ffmpeg_dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+          # 3. 探活验证打包的基线二进制
+          subprocess.run([str(ytdlp_dest), "--version"], check=True)
+          subprocess.run([str(ffmpeg_dest), "-version"], check=True)
+          PY
 
       - name: Install Node dependencies and package Electron app
         env:

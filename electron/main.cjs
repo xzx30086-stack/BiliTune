@@ -1,17 +1,24 @@
 const { app, BrowserWindow, clipboard, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const { spawn } = require('child_process');
+const crypto = require('crypto');
 const http = require('http');
+const net = require('net');
 const fs = require('fs');
 
-const BACKEND_PORT = process.env.BILITUNE_PORT || '18765';
-const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}`;
+const DEFAULT_BACKEND_PORT = Number(process.env.BILITUNE_PORT || '18765') || 18765;
+const BACKEND_AUTH_TOKEN =
+  (process.env.BILITUNE_AUTH_TOKEN || '').trim() || crypto.randomBytes(24).toString('hex');
 const isDev = process.argv.includes('--dev');
+const MAX_LOG_FILE_BYTES = 2 * 1024 * 1024;
 
+let activeBackendPort = DEFAULT_BACKEND_PORT;
+let activeBackendUrl = `http://127.0.0.1:${activeBackendPort}`;
 let mainWindow = null;
 let backendProcess = null;
 let backendExitCode = null;
 let clipboardTimer = null;
+let clipboardWatchEnabled = true;
 let lastClipboardText = '';
 const backendLogBuffer = [];
 
@@ -27,13 +34,16 @@ function stopClipboardWatcher() {
 
 function startClipboardWatcher() {
   stopClipboardWatcher();
+  if (!clipboardWatchEnabled) {
+    return;
+  }
   try {
     lastClipboardText = (clipboard.readText() || '').trim();
   } catch {
     lastClipboardText = '';
   }
   clipboardTimer = setInterval(() => {
-    if (!mainWindow || mainWindow.isDestroyed()) {
+    if (!clipboardWatchEnabled || !mainWindow || mainWindow.isDestroyed()) {
       return;
     }
     try {
@@ -64,6 +74,18 @@ function appendLog(line) {
   try {
     const logPath = getLogFilePath();
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
+    try {
+      const stat = fs.statSync(logPath);
+      if (stat.size >= MAX_LOG_FILE_BYTES) {
+        const rotated = `${logPath}.1`;
+        if (fs.existsSync(rotated)) {
+          fs.unlinkSync(rotated);
+        }
+        fs.renameSync(logPath, rotated);
+      }
+    } catch {
+      // log file does not exist yet
+    }
     fs.appendFileSync(logPath, entry + '\n', 'utf8');
   } catch {
     // ignore log write errors
@@ -202,11 +224,68 @@ function buildErrorHtml(title, detail) {
 </html>`;
 }
 
-function checkBackendHealth() {
+function checkPortFree(port) {
   return new Promise((resolve) => {
-    const req = http.get(`${BACKEND_URL}/api/health`, (res) => {
+    const server = net.createServer();
+    server.once('error', () => resolve(false));
+    server.once('listening', () => {
+      server.close(() => resolve(true));
+    });
+    server.listen(port, '127.0.0.1');
+  });
+}
+
+function findFreePort(preferredPort) {
+  return new Promise(async (resolve) => {
+    if (await checkPortFree(preferredPort)) {
+      resolve(preferredPort);
+      return;
+    }
+    const server = net.createServer();
+    server.once('error', () => resolve(preferredPort));
+    server.once('listening', () => {
+      const addr = server.address();
+      const chosen = typeof addr === 'object' && addr ? addr.port : preferredPort;
+      server.close(() => resolve(chosen));
+    });
+    server.listen(0, '127.0.0.1');
+  });
+}
+
+function checkHttpReachable(url) {
+  return new Promise((resolve) => {
+    const req = http.get(url, (res) => {
       res.resume();
-      resolve(res.statusCode === 200);
+      resolve(res.statusCode >= 200 && res.statusCode < 500);
+    });
+    req.on('error', () => resolve(false));
+    req.setTimeout(800, () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+function checkBackendHealth(baseUrl = activeBackendUrl) {
+  return new Promise((resolve) => {
+    const req = http.get(`${baseUrl}/api/health`, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        body += chunk;
+      });
+      res.on('end', () => {
+        if (res.statusCode !== 200) {
+          resolve(false);
+          return;
+        }
+        try {
+          const parsed = JSON.parse(body);
+          resolve(parsed?.status === 'ok' && parsed?.app === 'bilitune');
+        } catch {
+          resolve(false);
+        }
+      });
     });
     req.on('error', () => resolve(false));
     req.setTimeout(1000, () => {
@@ -217,10 +296,13 @@ function checkBackendHealth() {
 }
 
 async function ensureBackendStarted() {
-  if (await checkBackendHealth()) {
-    appendLog('Backend already healthy on ' + BACKEND_URL);
+  if (backendProcess && !backendProcess.killed && (await checkBackendHealth(activeBackendUrl))) {
+    appendLog('Managed backend already healthy on ' + activeBackendUrl);
     return true;
   }
+
+  activeBackendPort = await findFreePort(DEFAULT_BACKEND_PORT);
+  activeBackendUrl = `http://127.0.0.1:${activeBackendPort}`;
 
   backendExitCode = null;
   const projectRoot = path.resolve(__dirname, '..');
@@ -230,8 +312,10 @@ async function ensureBackendStarted() {
   let cmd = '';
   let args = [];
   let cwd = projectRoot;
+  const portStr = String(activeBackendPort);
   const extraEnv = {
-    BILITUNE_PORT: BACKEND_PORT,
+    BILITUNE_PORT: portStr,
+    BILITUNE_AUTH_TOKEN: BACKEND_AUTH_TOKEN,
     BILITUNE_FRONTEND_DIST: frontendDist,
     PYTHONUTF8: '1',
   };
@@ -241,15 +325,20 @@ async function ensureBackendStarted() {
       ? path.join(process.resourcesPath, 'backend', 'bilitune-backend.exe')
       : path.join(process.resourcesPath, 'backend', 'bilitune-backend');
     cmd = sidecarExe;
-    args = ['--port', BACKEND_PORT];
+    args = ['--port', portStr];
     cwd = path.dirname(sidecarExe);
     extraEnv.BILITUNE_DATA_DIR = path.join(app.getPath('userData'), 'data');
     extraEnv.BILITUNE_BUNDLED_BIN_DIR = path.join(process.resourcesPath, 'bin');
+    try {
+      extraEnv.BILITUNE_DEFAULT_OUTPUT_DIR = path.join(app.getPath('music'), 'BiliTune');
+    } catch {
+      // fallback to backend default logic
+    }
   } else {
     const venvPyWin = path.join(projectRoot, 'backend', '.venv', 'Scripts', 'python.exe');
     const venvPyUnix = path.join(projectRoot, 'backend', '.venv', 'bin', 'python');
     cmd = fs.existsSync(venvPyWin) ? venvPyWin : (fs.existsSync(venvPyUnix) ? venvPyUnix : 'python');
-    args = ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', BACKEND_PORT];
+    args = ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', portStr];
     cwd = path.join(projectRoot, 'backend');
   }
 
@@ -280,8 +369,8 @@ async function ensureBackendStarted() {
   });
 
   for (let i = 0; i < 40; i++) {
-    if (await checkBackendHealth()) {
-      appendLog('Backend health check passed.');
+    if (await checkBackendHealth(activeBackendUrl)) {
+      appendLog('Backend health check passed on ' + activeBackendUrl);
       return true;
     }
     if (backendExitCode !== null) {
@@ -367,16 +456,21 @@ async function createWindow() {
   if (!backendReady) {
     const errHtml = buildErrorHtml(
       'BiliTune 本地后端服务启动失败',
-      '请检查 Python 虚拟环境（backend/.venv）或端口 18765 是否被占用。',
+      `请检查 Python 虚拟环境（backend/.venv）或本地端口 ${activeBackendPort} 是否异常。`,
     );
     await mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(errHtml)}`);
     return;
   }
 
-  const targetUrl =
-    isDev && process.env.VITE_DEV_SERVER_URL
-      ? process.env.VITE_DEV_SERVER_URL
-      : `${BACKEND_URL}/`;
+  let targetUrl = `${activeBackendUrl}/`;
+  if (isDev) {
+    const devCandidate = (process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173').trim();
+    if (await checkHttpReachable(devCandidate)) {
+      targetUrl = devCandidate;
+    } else {
+      appendLog(`Vite dev server ${devCandidate} not reachable, falling back to ${targetUrl}`);
+    }
+  }
   appendLog(`Loading UI URL: ${targetUrl}`);
   try {
     await mainWindow.webContents.session.clearCache();
@@ -386,6 +480,23 @@ async function createWindow() {
   await mainWindow.loadURL(targetUrl);
   startClipboardWatcher();
 }
+
+ipcMain.on('desktop:get-config', (event) => {
+  event.returnValue = {
+    backendBaseUrl: activeBackendUrl,
+    authToken: BACKEND_AUTH_TOKEN,
+  };
+});
+
+ipcMain.handle('clipboard:setEnabled', async (_event, enabled) => {
+  clipboardWatchEnabled = Boolean(enabled);
+  if (clipboardWatchEnabled) {
+    startClipboardWatcher();
+  } else {
+    stopClipboardWatcher();
+  }
+  return clipboardWatchEnabled;
+});
 
 ipcMain.handle('dialog:selectDirectory', async (_event, defaultPath) => {
   const result = await dialog.showOpenDialog(mainWindow, {
@@ -433,10 +544,16 @@ ipcMain.handle('shell:openExternal', async (_event, url) => {
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1,localhost,<local>');
 app.whenReady().then(createWindow);
 
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) {
+    createWindow();
+  }
+});
+
 app.on('window-all-closed', () => {
   stopClipboardWatcher();
-  stopBackend();
   if (process.platform !== 'darwin') {
+    stopBackend();
     app.quit();
   }
 });

@@ -18,7 +18,9 @@ hidden_imports = [
 hidden_imports += collect_submodules("app")
 hidden_imports += collect_submodules("mutagen")
 
-datas = []
+datas = [
+    ("app/services/phonetic_aligner.py", "app/services"),
+]
 datas += collect_data_files("pypinyin")
 datas += collect_data_files("pykakasi")
 

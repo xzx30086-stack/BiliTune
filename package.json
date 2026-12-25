@@ -1,7 +1,7 @@
 {
   "name": "bilitune",
   "productName": "BiliTune",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "BiliTune (哔哩拾音) - B站改编曲智能识别、歌词读音打轴与本地音乐库入库桌面工具",
   "author": "XZX <3082874813@qq.com>",
   "homepage": "https://github.com/xzx30086-stack/BiliTune",

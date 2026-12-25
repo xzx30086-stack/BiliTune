@@ -587,6 +587,22 @@ export const SettingsModal: React.FC<Props> = ({
                   </div>
                 </div>
 
+                {draft.audio_format === 'mp3' && (
+                  <div className="max-w-xs">
+                    <label className="block text-xs font-medium text-slate-600 mb-1">MP3 编码比特率</label>
+                    <select
+                      value={draft.mp3_bitrate || '320k'}
+                      onChange={(e) => setDraft({ ...draft, mp3_bitrate: e.target.value })}
+                      className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-pink-500/30 focus:border-pink-500"
+                    >
+                      <option value="320k">320 kbps（最高质量，推荐）</option>
+                      <option value="256k">256 kbps（高质量）</option>
+                      <option value="192k">192 kbps（标准）</option>
+                      <option value="128k">128 kbps（省空间）</option>
+                    </select>
+                  </div>
+                )}
+
                 {draft.audio_format === 'flac' && (
                   <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
@@ -598,11 +614,32 @@ export const SettingsModal: React.FC<Props> = ({
                   <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
                     <input
                       type="checkbox"
+                      checked={draft.prefer_dolby}
+                      onChange={(e) => setDraft({ ...draft, prefer_dolby: e.target.checked })}
+                      className="rounded border-slate-300 text-pink-600 focus:ring-pink-500"
+                    />
+                    <span>
+                      优先尝试杜比全景声 (E-AC-3)
+                      <span className="text-slate-400 ml-1">（仅大会员可用；普通双声道播放器兼容性因设备而异）</span>
+                    </span>
+                  </label>
+                  <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
                       checked={draft.write_date_tag}
                       onChange={(e) => setDraft({ ...draft, write_date_tag: e.target.checked })}
                       className="rounded border-slate-300 text-pink-600 focus:ring-pink-500"
                     />
                     默认写入视频发布日期 (Date 标签)
+                  </label>
+                  <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draft.lyrics_embed}
+                      onChange={(e) => setDraft({ ...draft, lyrics_embed: e.target.checked })}
+                      className="rounded border-slate-300 text-pink-600 focus:ring-pink-500"
+                    />
+                    将歌词内嵌写入音频文件标签（推荐开启，适配 Salt Player）
                   </label>
                   <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
                     <input
@@ -1608,6 +1645,23 @@ export const SettingsModal: React.FC<Props> = ({
                       </div>
                     </div>
                   )}
+                </div>
+
+                {/* 网络与代理设置 */}
+                <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-900">网络代理设置（可选）</div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      留空则直连；填写后将统一用于 B站接口、yt-dlp 下载、大模型请求、歌词检索与组件更新（点击底部「保存设置」生效）。
+                    </p>
+                  </div>
+                  <input
+                    type="text"
+                    value={draft.proxy_url}
+                    onChange={(e) => setDraft({ ...draft, proxy_url: e.target.value })}
+                    placeholder="例如：http://127.0.0.1:7890 或 socks5://127.0.0.1:7891"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 font-mono focus:outline-none focus:ring-2 focus:ring-pink-500/30 focus:border-pink-500"
+                  />
                 </div>
               </section>
             )}

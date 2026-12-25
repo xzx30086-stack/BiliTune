@@ -5,6 +5,7 @@ import base64
 import html
 import logging
 import re
+import urllib.parse
 from typing import Any, Optional
 
 import httpx
@@ -520,13 +521,34 @@ async def list_bili_subtitles(
             await active_client.aclose()
 
 
+_ALLOWED_BILI_SUBTITLE_DOMAINS = (
+    "hdslb.com",
+    "bilibili.com",
+)
+
+
+def validate_bili_subtitle_url(subtitle_url: str) -> str:
+    """校验 B站 字幕链接协议与域名白名单，防止 SSRF 越权请求。"""
+    norm = bilibili._normalize_url(subtitle_url)
+    if not norm:
+        raise ValueError("字幕链接为空")
+    parsed = urllib.parse.urlparse(norm)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("字幕链接仅支持 http/https 协议")
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host or not any(
+        host == domain or host.endswith(f".{domain}")
+        for domain in _ALLOWED_BILI_SUBTITLE_DOMAINS
+    ):
+        raise ValueError(f"不支持的非 B站 字幕域名：{host or '未知'}")
+    return norm
+
+
 async def _download_bili_subtitle_body(
     subtitle_url: str,
     client: httpx.AsyncClient,
 ) -> list[dict[str, Any]]:
-    norm = bilibili._normalize_url(subtitle_url)
-    if not norm:
-        return []
+    norm = validate_bili_subtitle_url(subtitle_url)
     resp = await client.get(norm, follow_redirects=True)
     resp.raise_for_status()
     data = resp.json()

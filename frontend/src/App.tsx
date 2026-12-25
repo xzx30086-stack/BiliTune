@@ -132,6 +132,7 @@ export default function App() {
   } | null>(null);
   const [clipboardToast, setClipboardToast] = useState<string | null>(null);
   const seenClipboardRef = useRef<Set<string>>(new Set());
+  const previewSigRef = useRef<Record<string, string>>({});
 
   const [coverModalTask, setCoverModalTask] = useState<string | null>(null);
   const [lyricsModalTask, setLyricsModalTask] = useState<string | null>(null);
@@ -241,13 +242,27 @@ export default function App() {
     return () => clearInterval(timer);
   }, [hasActiveTasks]);
 
-  // 实时向后端预览各待确认曲目的最终文件名（含自定义正则生效结果）
+  // 实时向后端预览各待确认曲目的最终文件名（按单曲签名去重，避免批量场景下反复全量请求）
   useEffect(() => {
     if (!settings) return;
     const readyTasks = tasks.filter((t) => t.status === 'ready_for_review');
     if (!readyTasks.length) return;
 
+    const settingsSig = JSON.stringify([
+      settings.filename_template,
+      settings.filename_regex_pattern,
+      settings.filename_regex_replacement,
+      settings.filename_regex_rules,
+    ]);
+
     const timer = setTimeout(() => {
+      const activeIds = new Set(readyTasks.map((t) => t.task_id));
+      for (const cachedId of Object.keys(previewSigRef.current)) {
+        if (!activeIds.has(cachedId)) {
+          delete previewSigRef.current[cachedId];
+        }
+      }
+
       readyTasks.forEach((t) => {
         const ed = edits[t.task_id];
         if (!ed) return;
@@ -255,6 +270,22 @@ export default function App() {
           ed.audio_format === 'original'
             ? t.raw_audio_ext.replace(/^\./, '') || 'm4a'
             : ed.audio_format;
+        const rowSig = JSON.stringify([
+          settingsSig,
+          ed.track_type,
+          ed.original_title,
+          ed.version_label,
+          ed.track_type === 'original' ? '' : ed.arrangers_input,
+          ed.original_artists_input,
+          t.video.bvid,
+          t.video.uploader_name,
+          ext,
+        ]);
+        if (previewSigRef.current[t.task_id] === rowSig) {
+          return;
+        }
+        previewSigRef.current[t.task_id] = rowSig;
+
         api
           .previewFilename({
             track_type: ed.track_type,
@@ -272,6 +303,7 @@ export default function App() {
             );
           })
           .catch((err: Error) => {
+            delete previewSigRef.current[t.task_id];
             setFilenamePreviews((prev) => ({
               ...prev,
               [t.task_id]: `⚠️ 命名错误：${err.message}`,
@@ -358,10 +390,13 @@ export default function App() {
     [settings?.ingest_dedupe_mode, submitBatchItems],
   );
 
-  // 订阅 Electron 剪贴板链接监听
+  // 订阅 Electron 剪贴板链接监听，并将开关状态同步给主进程真正启停轮询
   useEffect(() => {
+    const watchEnabled = settings?.clipboard_watch_enabled ?? true;
+    window.bilituneDesktop?.setClipboardWatchEnabled?.(watchEnabled).catch(() => {});
+
     const onClipboard = window.bilituneDesktop?.onClipboardLink;
-    if (!onClipboard || !(settings?.clipboard_watch_enabled ?? true)) {
+    if (!onClipboard || !watchEnabled) {
       return;
     }
     const unsubscribe = onClipboard((text) => {
@@ -603,7 +638,7 @@ export default function App() {
                   BiliTune · 哔哩拾音
                 </h1>
                 <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-pink-50 text-pink-700 border border-pink-200/60">
-                  v1.0.0
+                  v{health?.version || '1.0.1'}
                 </span>
               </div>
               <p className="text-xs text-slate-500">B站音乐智能标签与本地入库工具</p>

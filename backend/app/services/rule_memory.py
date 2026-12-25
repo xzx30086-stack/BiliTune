@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import datetime
 import json
+import threading
 import uuid
 from pathlib import Path
 from typing import Optional
 
-from app.config import get_data_dir
+from app.config import atomic_write_text, get_data_dir
 from app.models import GlobalRule, UpRule, UpRuleTrackType
+
+_LOCK = threading.Lock()
 
 
 def _rules_file() -> Path:
@@ -39,12 +42,13 @@ def get_up_rule(uploader_mid: int) -> Optional[UpRule]:
 
 
 def upsert_up_rule(rule: UpRule) -> UpRule:
-    rules = [r for r in list_up_rules() if r.uploader_mid != rule.uploader_mid]
-    rules.append(rule)
-    _rules_file().write_text(
-        json.dumps([r.model_dump() for r in rules], ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    with _LOCK:
+        rules = [r for r in list_up_rules() if r.uploader_mid != rule.uploader_mid]
+        rules.append(rule)
+        atomic_write_text(
+            _rules_file(),
+            json.dumps([r.model_dump() for r in rules], ensure_ascii=False, indent=2),
+        )
     return rule
 
 
@@ -88,14 +92,15 @@ def append_up_rule_note(
 
 
 def delete_up_rule(uploader_mid: int) -> bool:
-    before = list_up_rules()
-    after = [r for r in before if r.uploader_mid != uploader_mid]
-    if len(after) == len(before):
-        return False
-    _rules_file().write_text(
-        json.dumps([r.model_dump() for r in after], ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    with _LOCK:
+        before = list_up_rules()
+        after = [r for r in before if r.uploader_mid != uploader_mid]
+        if len(after) == len(before):
+            return False
+        atomic_write_text(
+            _rules_file(),
+            json.dumps([r.model_dump() for r in after], ensure_ascii=False, indent=2),
+        )
     return True
 
 
@@ -117,32 +122,34 @@ def add_global_rule(rule_note: str, *, field_hint: str = "") -> GlobalRule:
     clean = rule_note.strip()
     if not clean:
         raise ValueError("全局规则内容不能为空")
-    rules = list_global_rules()
-    # 避免重复写入完全相同的规则
-    for r in rules:
-        if r.rule_note.strip() == clean:
-            return r
-    new_rule = GlobalRule(
-        id=uuid.uuid4().hex[:10],
-        rule_note=clean,
-        field_hint=field_hint.strip(),
-        created_at=datetime.datetime.now().isoformat(timespec="seconds"),
-    )
-    rules.insert(0, new_rule)
-    _global_rules_file().write_text(
-        json.dumps([r.model_dump() for r in rules], ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    with _LOCK:
+        rules = list_global_rules()
+        # 避免重复写入完全相同的规则
+        for r in rules:
+            if r.rule_note.strip() == clean:
+                return r
+        new_rule = GlobalRule(
+            id=uuid.uuid4().hex[:10],
+            rule_note=clean,
+            field_hint=field_hint.strip(),
+            created_at=datetime.datetime.now().isoformat(timespec="seconds"),
+        )
+        rules.insert(0, new_rule)
+        atomic_write_text(
+            _global_rules_file(),
+            json.dumps([r.model_dump() for r in rules], ensure_ascii=False, indent=2),
+        )
     return new_rule
 
 
 def delete_global_rule(rule_id: str) -> bool:
-    before = list_global_rules()
-    after = [r for r in before if r.id != rule_id]
-    if len(after) == len(before):
-        return False
-    _global_rules_file().write_text(
-        json.dumps([r.model_dump() for r in after], ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    with _LOCK:
+        before = list_global_rules()
+        after = [r for r in before if r.id != rule_id]
+        if len(after) == len(before):
+            return False
+        atomic_write_text(
+            _global_rules_file(),
+            json.dumps([r.model_dump() for r in after], ensure_ascii=False, indent=2),
+        )
     return True

@@ -49,11 +49,24 @@ export function getApiBase(): string {
   return 'http://127.0.0.1:18765';
 }
 
+export function getAuthToken(): string {
+  return (window.bilituneDesktop?.authToken || '').trim();
+}
+
+function appendAuthQuery(url: string): string {
+  const token = getAuthToken();
+  if (!token) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}token=${encodeURIComponent(token)}`;
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getAuthToken();
   const res = await fetch(`${getApiBase()}${path}`, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      ...(token ? { 'X-BiliTune-Token': token } : {}),
       ...(init?.headers || {}),
     },
   });
@@ -100,11 +113,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getCoverPreviewUrl: (taskId: string, mode: CoverMode, cacheBuster = '') =>
-    `${getApiBase()}/api/tasks/${encodeURIComponent(taskId)}/cover-preview?mode=${mode}${
-      cacheBuster ? `&t=${encodeURIComponent(cacheBuster)}` : ''
-    }`,
+    appendAuthQuery(
+      `${getApiBase()}/api/tasks/${encodeURIComponent(taskId)}/cover-preview?mode=${mode}${
+        cacheBuster ? `&t=${encodeURIComponent(cacheBuster)}` : ''
+      }`,
+    ),
   getTaskAudioUrl: (taskId: string) =>
-    `${getApiBase()}/api/tasks/${encodeURIComponent(taskId)}/audio`,
+    appendAuthQuery(`${getApiBase()}/api/tasks/${encodeURIComponent(taskId)}/audio`),
   updateTaskLyrics: (taskId: string, payload: { lyrics_text: string; lyrics_source: string }) =>
     requestJson<{ task: TrackDraft; updated_file: boolean; updated_lrc: boolean }>(
       `/api/tasks/${encodeURIComponent(taskId)}/lyrics`,

@@ -1,6 +1,6 @@
 [project]
 name = "bilitune-backend"
-version = "1.0.0"
+version = "1.0.1"
 description = "BiliTune (哔哩拾音) - B站改编曲智能识别与入库工具后端"
 requires-python = ">=3.11"
 license = { text = "GPL-3.0-or-later" }

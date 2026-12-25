@@ -410,10 +410,12 @@ declare global {
   interface Window {
     bilituneDesktop?: {
       backendBaseUrl: string;
+      authToken?: string;
       selectDirectory: (defaultPath?: string) => Promise<string | null>;
       selectAudioFile?: (defaultPath?: string) => Promise<string | null>;
       showItemInFolder: (targetPath: string) => Promise<boolean>;
       openExternal: (url: string) => Promise<boolean>;
+      setClipboardWatchEnabled?: (enabled: boolean) => Promise<boolean>;
       onClipboardLink?: (callback: (text: string) => void) => () => void;
     };
   }

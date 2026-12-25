@@ -293,7 +293,8 @@ def update_audio_lyrics(audio_path: str | Path, lyrics_text: str) -> None:
             tags = ID3()
         tags.delall("USLT")
         if clean_lyrics:
-            tags.add(USLT(encoding=1, lang="xxx", desc="", text=clean_lyrics))
+            tags.add(USLT(encoding=1, lang="zho", desc="", text=clean_lyrics))
+        tags.update_to_v23()
         tags.save(path, v2_version=3)
         return
 
@@ -301,17 +302,21 @@ def update_audio_lyrics(audio_path: str | Path, lyrics_text: str) -> None:
         audio_flac = FLAC(path)
         if clean_lyrics:
             audio_flac["LYRICS"] = [clean_lyrics]
+            audio_flac["UNSYNCEDLYRICS"] = [clean_lyrics]
         else:
             audio_flac.pop("LYRICS", None)
+            audio_flac.pop("UNSYNCEDLYRICS", None)
         audio_flac.save()
         return
 
     if ext in (".opus", ".ogg"):
-        audio_ogg = OggOpus(path) if ext == ".opus" else OggVorbis(path)
+        audio_ogg = _open_ogg_container(path)
         if clean_lyrics:
             audio_ogg["LYRICS"] = [clean_lyrics]
+            audio_ogg["UNSYNCEDLYRICS"] = [clean_lyrics]
         else:
             audio_ogg.pop("LYRICS", None)
+            audio_ogg.pop("UNSYNCEDLYRICS", None)
         audio_ogg.save()
         return
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import re
@@ -9,19 +10,20 @@ import subprocess
 import sys
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Optional
 
 import segno
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app import __version__
 from app.config import (
+    atomic_write_text,
     get_data_dir,
     get_project_root,
     get_temp_dir,
@@ -84,16 +86,54 @@ app = FastAPI(title="BiliTune Backend", version=__version__)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$",
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-BiliTune-Token"],
 )
+
+_MEDIA_TOKEN_QUERY_PATH_RE = re.compile(r"^/api/tasks/[^/]+/(?:audio|cover-preview)$")
+
+
+@app.middleware("http")
+async def _local_auth_middleware(request: Request, call_next):
+    expected_token = os.environ.get("BILITUNE_AUTH_TOKEN", "").strip()
+    path = request.url.path
+    if (
+        expected_token
+        and path.startswith("/api/")
+        and path != "/api/health"
+        and request.method != "OPTIONS"
+    ):
+        provided = (request.headers.get("X-BiliTune-Token") or "").strip()
+        if not provided and _MEDIA_TOKEN_QUERY_PATH_RE.match(path):
+            provided = (request.query_params.get("token") or "").strip()
+        if not provided or not hmac.compare_digest(provided, expected_token):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "未授权访问本地 BiliTune 服务"},
+            )
+    return await call_next(request)
+
 
 TASKS: dict[str, TrackDraft] = {}
 TASK_ORDER: list[str] = []
-COVER_CACHE: dict[tuple[str, str], bytes] = {}
+MAX_COVER_CACHE_ITEMS = 60
+COVER_CACHE: OrderedDict[tuple[str, str], bytes] = OrderedDict()
 TASK_ALIGN_PROGRESS: dict[str, dict] = {}
+
+
+def _cache_cover_put(key: tuple[str, str], data: bytes) -> None:
+    COVER_CACHE[key] = data
+    COVER_CACHE.move_to_end(key)
+    while len(COVER_CACHE) > MAX_COVER_CACHE_ITEMS:
+        COVER_CACHE.popitem(last=False)
+
+
+def _evict_task_cover_cache(task_id: str) -> None:
+    for key in list(COVER_CACHE.keys()):
+        if key[0] == task_id:
+            COVER_CACHE.pop(key, None)
 
 
 def _set_align_progress(
@@ -240,9 +280,9 @@ def _tasks_store_path() -> Path:
 def _persist_tasks() -> None:
     try:
         ordered = [TASKS[tid].model_dump() for tid in TASK_ORDER if tid in TASKS]
-        _tasks_store_path().write_text(
+        atomic_write_text(
+            _tasks_store_path(),
             json.dumps(ordered, ensure_ascii=False, indent=2),
-            encoding="utf-8",
         )
     except Exception:
         pass
@@ -273,6 +313,7 @@ async def get_health() -> dict:
     settings = load_settings()
     binaries = downloader.check_binaries_status()
     return {
+        "app": "bilitune",
         "status": "ok",
         "version": __version__,
         "api_key_configured": bool(settings.llm_api_key.strip()),
@@ -813,9 +854,7 @@ async def delete_task_endpoint(task_id: str) -> dict:
     TASKS.pop(task_id, None)
     if task_id in TASK_ORDER:
         TASK_ORDER.remove(task_id)
-    for key in list(COVER_CACHE.keys()):
-        if key[0] == task_id:
-            COVER_CACHE.pop(key, None)
+    _evict_task_cover_cache(task_id)
     temp_folder = get_temp_dir() / task_id
     shutil.rmtree(temp_folder, ignore_errors=True)
     _persist_tasks()
@@ -836,7 +875,9 @@ async def cover_preview_endpoint(
         jpeg_bytes, _ = await asyncio.to_thread(
             cover.process_cover_file, draft.raw_cover_path, mode
         )
-        COVER_CACHE[cache_key] = jpeg_bytes
+        _cache_cover_put(cache_key, jpeg_bytes)
+    else:
+        COVER_CACHE.move_to_end(cache_key)
 
     return Response(content=COVER_CACHE[cache_key], media_type="image/jpeg")
 
@@ -1180,6 +1221,25 @@ async def confirm_task_endpoint(task_id: str, req: ConfirmTrackRequest) -> Track
         draft.status = "completed"
         draft.progress_message = "已写入音乐库"
         draft.error = None
+
+        # 清理临时原始音频与 yt-dlp 元数据文件以释放磁盘空间（保留封面原图供列表展示；播放与重打轴自动回退至 saved_output_path）
+        try:
+            temp_root = get_temp_dir().resolve()
+            if source_audio.exists():
+                try:
+                    source_audio.resolve().relative_to(temp_root)
+                    source_audio.unlink(missing_ok=True)
+                except ValueError:
+                    pass
+            for stale in task_dir.glob("ytdlp_raw.*"):
+                stale.unlink(missing_ok=True)
+            for stale in task_dir.glob("working_tagged.*"):
+                stale.unlink(missing_ok=True)
+        except OSError:
+            pass
+        draft.raw_audio_path = ""
+        _evict_task_cover_cache(task_id)
+
         _persist_tasks()
         return draft
 
@@ -1433,11 +1493,15 @@ async def fetch_bili_subtitle_endpoint(
         raise HTTPException(status_code=404, detail="找不到该任务")
     if not req.subtitle_url.strip():
         raise HTTPException(status_code=400, detail="字幕链接为空")
+    try:
+        validated_subtitle_url = lyrics.validate_bili_subtitle_url(req.subtitle_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     lrc_text = ""
     try:
         lrc_text, _ = await lyrics.fetch_bili_subtitle_lrc(
-            req.subtitle_url,
+            validated_subtitle_url,
             include_translation=False,
         )
     except Exception as first_exc:
