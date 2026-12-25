@@ -25,6 +25,7 @@ import type {
   AppSettings,
   ComponentsStatus,
   FavFolder,
+  GlobalRule,
   IngestRecord,
   SeparatorModelOption,
   TranscribeEngine,
@@ -89,6 +90,8 @@ export const SettingsModal: React.FC<Props> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [upRules, setUpRules] = useState<UpRule[]>([]);
+  const [globalRules, setGlobalRules] = useState<GlobalRule[]>([]);
+  const [newGlobalRuleText, setNewGlobalRuleText] = useState('');
   const [favFolders, setFavFolders] = useState<FavFolder[]>([]);
   const [accountLoggedIn, setAccountLoggedIn] = useState(false);
   const [ingestedList, setIngestedList] = useState<IngestRecord[]>([]);
@@ -128,7 +131,7 @@ export const SettingsModal: React.FC<Props> = ({
         ...settings,
         ingest_dedupe_mode: settings.ingest_dedupe_mode || 'local_record',
         filename_regex_rules: settings.filename_regex_rules || [],
-        aligner_auto_run: settings.aligner_auto_run ?? true,
+        aligner_auto_run: settings.aligner_auto_run ?? false,
         aligner_auto_transcribe: settings.aligner_auto_transcribe ?? false,
         aligner_whisper_model: settings.aligner_whisper_model || 'small',
         aligner_separator_model:
@@ -143,6 +146,7 @@ export const SettingsModal: React.FC<Props> = ({
       refreshAlignerStatus();
       refreshComponentsStatus();
       api.listUpRules().then(setUpRules).catch(() => setUpRules([]));
+      api.listGlobalRules().then(setGlobalRules).catch(() => setGlobalRules([]));
       api.listIngested().then(setIngestedList).catch(() => setIngestedList([]));
       api
         .getAccount()
@@ -840,8 +844,71 @@ export const SettingsModal: React.FC<Props> = ({
                     onChange={(e) => setDraft({ ...draft, rule_memory_enabled: e.target.checked })}
                     className="rounded border-slate-300 text-pink-600 focus:ring-pink-500"
                   />
-                  启用按 UP 主记忆识别规律功能
+                  启用全局与单 UP 主识别规律记忆功能
                 </label>
+
+                {/* 全局规则记忆 */}
+                <div className="p-4 rounded-xl bg-indigo-50/40 border border-indigo-200/80 space-y-2.5">
+                  <div className="text-xs font-semibold text-indigo-900">
+                    全局识别规则（所有视频生效 · {globalRules.length}）
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newGlobalRuleText}
+                      onChange={(e) => setNewGlobalRuleText(e.target.value)}
+                      placeholder="新增全局规则，如：AI模型翻唱的歌手写UP主，虚拟歌手直接写虚拟歌手名"
+                      className="flex-1 px-2.5 py-1.5 text-xs rounded-lg border border-indigo-200 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                    />
+                    <button
+                      type="button"
+                      disabled={!newGlobalRuleText.trim()}
+                      onClick={async () => {
+                        const txt = newGlobalRuleText.trim();
+                        if (!txt) return;
+                        try {
+                          const created = await api.createGlobalRule(txt);
+                          setGlobalRules((prev) =>
+                            prev.some((r) => r.id === created.id) ? prev : [created, ...prev],
+                          );
+                          setNewGlobalRuleText('');
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : '添加全局规则失败');
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white text-xs font-medium shrink-0 transition"
+                    >
+                      添加
+                    </button>
+                  </div>
+                  {globalRules.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      暂无全局规则。可在主界面点击任意字段旁的「依据」输入纠偏并选择「全局」沉淀，或直接在此添加。
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                      {globalRules.map((rule) => (
+                        <div
+                          key={rule.id}
+                          className="flex items-center justify-between px-3 py-2 rounded-lg bg-white border border-indigo-100 text-xs"
+                        >
+                          <span className="text-slate-700 pr-3 break-all">{rule.rule_note}</span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await api.deleteGlobalRule(rule.id);
+                              setGlobalRules((prev) => prev.filter((r) => r.id !== rule.id));
+                            }}
+                            className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 shrink-0"
+                            title="删除全局规则"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
 
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
                   <div className="text-xs font-semibold text-slate-800">
@@ -1236,13 +1303,13 @@ export const SettingsModal: React.FC<Props> = ({
                     <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={draft.aligner_auto_run ?? true}
+                        checked={draft.aligner_auto_run ?? false}
                         onChange={(e) =>
                           setDraft({ ...draft, aligner_auto_run: e.target.checked })
                         }
                         className="rounded border-slate-300 text-pink-600 focus:ring-pink-500"
                       />
-                      改编曲无 CC 字幕但找到原曲歌词时，自动分离人声并强制对齐时间轴（保留双语翻译）
+                      入库前自动在后台运行本地对齐（默认关闭，推荐在歌词工作台按需选择）
                     </label>
                     <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer">
                       <input

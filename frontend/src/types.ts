@@ -368,6 +368,15 @@ export interface UpRule {
   example_output_summary: string;
 }
 
+export interface GlobalRule {
+  id: string;
+  rule_note: string;
+  field_hint: string;
+  created_at: string;
+}
+
+export type AiCorrectScope = 'once' | 'up' | 'global';
+
 export interface HealthStatus {
   status: string;
   version: string;

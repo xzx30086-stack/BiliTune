@@ -11,7 +11,6 @@ import {
   FolderCheck,
   FolderHeart,
   Image as ImageIcon,
-  Info,
   Loader2,
   LogOut,
   Music2,
@@ -27,6 +26,7 @@ import {
 import { api } from './api';
 import type {
   AccountStatus,
+  AiCorrectScope,
   AppSettings,
   AudioFormatOption,
   ConfidenceLevel,
@@ -43,6 +43,7 @@ import type {
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { CoverModal } from './components/CoverModal';
 import { LyricsModal } from './components/LyricsModal';
+import { EvidencePopover } from './components/EvidencePopover';
 import { QrLoginModal } from './components/QrLoginModal';
 import { ImportSelectModal } from './components/ImportSelectModal';
 import { FavoritesModal } from './components/FavoritesModal';
@@ -518,6 +519,39 @@ export default function App() {
       setSettings((prev) => (prev ? { ...prev, onboarding_completed: true } : prev));
     }
   }, [settings]);
+
+  const handleAiCorrectField = async (
+    task: TrackDraft,
+    ed: RowEditState,
+    fieldKey: string,
+    instruction: string,
+    scope: AiCorrectScope,
+  ): Promise<string> => {
+    const res = await api.aiCorrectTask(task.task_id, {
+      field: fieldKey,
+      instruction,
+      scope,
+      current_values: {
+        track_type: ed.track_type,
+        original_title: ed.original_title,
+        version_label: ed.version_label,
+        arrangers: splitArtistInput(ed.arrangers_input),
+        original_artists: splitArtistInput(ed.original_artists_input),
+        source_work: ed.source_work,
+      },
+    });
+    const updated = res.task;
+    setTasks((prev) => prev.map((t) => (t.task_id === updated.task_id ? updated : t)));
+    updateEdit(updated.task_id, {
+      track_type: updated.track_type || 'arrangement',
+      original_title: updated.original_title,
+      version_label: updated.version_label,
+      arrangers_input: updated.arrangers.join('; '),
+      original_artists_input: updated.original_artists.join('; '),
+      source_work: updated.source_work,
+    });
+    return res.saved_memory;
+  };
 
   const activeCoverTask = tasks.find((t) => t.task_id === coverModalTask) || null;
   const activeLyricsTask = tasks.find((t) => t.task_id === lyricsModalTask) || null;
@@ -1078,14 +1112,17 @@ export default function App() {
                               原曲
                             </button>
                           </div>
-                          {task.evidences.track_type && (
-                            <span
-                              className="inline-flex items-center gap-0.5 text-[11px] text-slate-400 hover:text-pink-600 cursor-help"
-                              title={`AI 判断依据: ${task.evidences.track_type}`}
-                            >
-                              <Info className="w-3 h-3" /> 依据
-                            </span>
-                          )}
+                          <EvidencePopover
+                            fieldKey="track_type"
+                            fieldLabel="作品类型"
+                            evidence={task.evidences.track_type}
+                            confidence={task.confidences.track_type}
+                            uploaderName={task.video.uploader_name}
+                            disabled={isDone}
+                            onSubmitCorrection={(inst, sc) =>
+                              handleAiCorrectField(task, ed, 'track_type', inst, sc)
+                            }
+                          />
                         </div>
                       </div>
 
@@ -1097,14 +1134,17 @@ export default function App() {
                               {ed.track_type === 'original' ? '曲名' : '原曲名'}{' '}
                               <span className="text-red-500">*</span>
                             </label>
-                            {task.evidences.original_title && (
-                              <span
-                                className="inline-flex items-center gap-0.5 text-[11px] text-slate-400 hover:text-pink-600 cursor-help"
-                                title={`AI 置信度: ${task.confidences.original_title || 'high'}\n依据: ${task.evidences.original_title}`}
-                              >
-                                <Info className="w-3 h-3" /> 依据
-                              </span>
-                            )}
+                            <EvidencePopover
+                              fieldKey="original_title"
+                              fieldLabel={ed.track_type === 'original' ? '曲名' : '原曲名'}
+                              evidence={task.evidences.original_title}
+                              confidence={task.confidences.original_title}
+                              uploaderName={task.video.uploader_name}
+                              disabled={isDone}
+                              onSubmitCorrection={(inst, sc) =>
+                                handleAiCorrectField(task, ed, 'original_title', inst, sc)
+                              }
+                            />
                           </div>
                           <input
                             type="text"
@@ -1125,14 +1165,17 @@ export default function App() {
                             <label className="text-xs font-medium text-slate-600">
                               版本（无则留空）
                             </label>
-                            {task.evidences.version_label && (
-                              <span
-                                className="inline-flex items-center gap-0.5 text-[11px] text-slate-400 hover:text-pink-600 cursor-help"
-                                title={`AI 置信度: ${task.confidences.version_label || 'high'}\n依据: ${task.evidences.version_label}`}
-                              >
-                                <Info className="w-3 h-3" /> 依据
-                              </span>
-                            )}
+                            <EvidencePopover
+                              fieldKey="version_label"
+                              fieldLabel="版本"
+                              evidence={task.evidences.version_label}
+                              confidence={task.confidences.version_label}
+                              uploaderName={task.video.uploader_name}
+                              disabled={isDone}
+                              onSubmitCorrection={(inst, sc) =>
+                                handleAiCorrectField(task, ed, 'version_label', inst, sc)
+                              }
+                            />
                           </div>
                           <input
                             type="text"
@@ -1158,14 +1201,17 @@ export default function App() {
                             >
                               改编者（多人用 ; 分隔）
                             </label>
-                            {task.evidences.arrangers && (
-                              <span
-                                className="inline-flex items-center gap-0.5 text-[11px] text-slate-400 hover:text-pink-600 cursor-help"
-                                title={`AI 置信度: ${task.confidences.arrangers || 'high'}\n依据: ${task.evidences.arrangers}`}
-                              >
-                                <Info className="w-3 h-3" /> 依据
-                              </span>
-                            )}
+                            <EvidencePopover
+                              fieldKey="arrangers"
+                              fieldLabel="改编者"
+                              evidence={task.evidences.arrangers}
+                              confidence={task.confidences.arrangers}
+                              uploaderName={task.video.uploader_name}
+                              disabled={isDone}
+                              onSubmitCorrection={(inst, sc) =>
+                                handleAiCorrectField(task, ed, 'arrangers', inst, sc)
+                              }
+                            />
                           </div>
                           <input
                             type="text"
@@ -1191,14 +1237,17 @@ export default function App() {
                                 ? '艺术家（原唱 / 作曲者）'
                                 : '原作者（原唱 / 游戏曲作曲）'}
                             </label>
-                            {task.evidences.original_artists && (
-                              <span
-                                className="inline-flex items-center gap-0.5 text-[11px] text-slate-400 hover:text-pink-600 cursor-help"
-                                title={`AI 置信度: ${task.confidences.original_artists || 'high'}\n依据: ${task.evidences.original_artists}`}
-                              >
-                                <Info className="w-3 h-3" /> 依据
-                              </span>
-                            )}
+                            <EvidencePopover
+                              fieldKey="original_artists"
+                              fieldLabel={ed.track_type === 'original' ? '艺术家' : '原作者'}
+                              evidence={task.evidences.original_artists}
+                              confidence={task.confidences.original_artists}
+                              uploaderName={task.video.uploader_name}
+                              disabled={isDone}
+                              onSubmitCorrection={(inst, sc) =>
+                                handleAiCorrectField(task, ed, 'original_artists', inst, sc)
+                              }
+                            />
                           </div>
                           <input
                             type="text"
@@ -1221,14 +1270,17 @@ export default function App() {
                             <label className="text-xs font-medium text-slate-600">
                               原曲出处（写入注释）
                             </label>
-                            {task.evidences.source_work && (
-                              <span
-                                className="inline-flex items-center gap-0.5 text-[11px] text-slate-400 hover:text-pink-600 cursor-help"
-                                title={`AI 置信度: ${task.confidences.source_work || 'high'}\n依据: ${task.evidences.source_work}`}
-                              >
-                                <Info className="w-3 h-3" /> 依据
-                              </span>
-                            )}
+                            <EvidencePopover
+                              fieldKey="source_work"
+                              fieldLabel="原曲出处"
+                              evidence={task.evidences.source_work}
+                              confidence={task.confidences.source_work}
+                              uploaderName={task.video.uploader_name}
+                              disabled={isDone}
+                              onSubmitCorrection={(inst, sc) =>
+                                handleAiCorrectField(task, ed, 'source_work', inst, sc)
+                              }
+                            />
                           </div>
                           <input
                             type="text"

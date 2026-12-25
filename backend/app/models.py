@@ -76,8 +76,8 @@ class AppSettings(BaseModel):
     fav_outbox_title: str = ""
     clipboard_watch_enabled: bool = True
 
-    # M4：可选本地对齐组件配置
-    aligner_auto_run: bool = True
+    # M4：可选本地对齐组件配置（默认不自动跑本地重型模型，等待用户在歌词工作台按需选择）
+    aligner_auto_run: bool = False
     aligner_auto_transcribe: bool = False
     aligner_whisper_model: WhisperModelSize = "small"
     aligner_separator_model: SeparatorModelOption = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
@@ -220,6 +220,28 @@ class UpRule(BaseModel):
     rule_note: str
     example_video_title: str = ""
     example_output_summary: str = ""
+
+
+class GlobalRule(BaseModel):
+    id: str
+    rule_note: str
+    field_hint: str = ""
+    created_at: str = ""
+
+
+class CreateGlobalRuleRequest(BaseModel):
+    rule_note: str
+    field_hint: str = ""
+
+
+AiCorrectScope = Literal["once", "up", "global"]
+
+
+class AiCorrectRequest(BaseModel):
+    field: str
+    instruction: str
+    scope: AiCorrectScope = "up"
+    current_values: dict = Field(default_factory=dict)
 
 
 def compose_final_title(original_title: str, version_label: str) -> str:

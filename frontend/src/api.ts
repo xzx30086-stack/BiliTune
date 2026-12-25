@@ -1,5 +1,6 @@
 import type {
   AccountStatus,
+  AiCorrectScope,
   AlignEngineOption,
   AlignJobMode,
   AlignerInstallVariantChoice,
@@ -13,6 +14,7 @@ import type {
   CoverMode,
   ExpandResult,
   FavFolder,
+  GlobalRule,
   HealthStatus,
   IngestRecord,
   LyricsCandidate,
@@ -129,6 +131,32 @@ export const api = {
     requestJson<{ deleted: boolean }>(`/api/up-rules/${mid}`, {
       method: 'DELETE',
     }),
+  listGlobalRules: () => requestJson<GlobalRule[]>('/api/global-rules'),
+  createGlobalRule: (rule_note: string, field_hint = '') =>
+    requestJson<GlobalRule>('/api/global-rules', {
+      method: 'POST',
+      body: JSON.stringify({ rule_note, field_hint }),
+    }),
+  deleteGlobalRule: (ruleId: string) =>
+    requestJson<{ deleted: boolean }>(`/api/global-rules/${encodeURIComponent(ruleId)}`, {
+      method: 'DELETE',
+    }),
+  aiCorrectTask: (
+    taskId: string,
+    payload: {
+      field: string;
+      instruction: string;
+      scope: AiCorrectScope;
+      current_values: Record<string, unknown>;
+    },
+  ) =>
+    requestJson<{ task: TrackDraft; saved_memory: string }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/ai-correct`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
   revealFileOnServer: (path: string) =>
     requestJson<{ ok: boolean }>('/api/system/reveal', {
       method: 'POST',

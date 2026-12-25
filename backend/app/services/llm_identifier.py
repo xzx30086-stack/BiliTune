@@ -10,7 +10,7 @@ import httpx
 from openai import AsyncOpenAI, BadRequestError
 from pydantic import ValidationError
 
-from app.models import AppSettings, LLMRecognitionResult, UpRule, VideoContext
+from app.models import AppSettings, GlobalRule, LLMRecognitionResult, UpRule, VideoContext
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,7 @@ SYSTEM_PROMPT = """你是 BiliTune（哔哩拾音）的「B站音乐元数据提
 def build_llm_context_payload(
     video: VideoContext,
     up_rule: Optional[UpRule] = None,
+    global_rules: Optional[list[GlobalRule]] = None,
 ) -> dict[str, Any]:
     """构造传递给大模型的非联网页面上下文 JSON 载荷。"""
     payload: dict[str, Any] = {
@@ -97,6 +98,10 @@ def build_llm_context_payload(
         "description": video.description,
         "top_comments": video.top_comments,
     }
+    if global_rules:
+        notes = [r.rule_note.strip() for r in global_rules if r.rule_note.strip()]
+        if notes:
+            payload["global_memory_rules"] = notes
     if up_rule is not None and (up_rule.rule_note.strip() or up_rule.default_track_type != "auto"):
         rule_parts: list[str] = []
         if up_rule.default_track_type == "original":
@@ -233,10 +238,12 @@ async def identify_track_metadata(
     settings: AppSettings,
     up_rule: Optional[UpRule] = None,
     *,
+    global_rules: Optional[list[GlobalRule]] = None,
+    correction_context: Optional[dict[str, Any]] = None,
     client: Optional[AsyncOpenAI] = None,
 ) -> LLMRecognitionResult:
     """
-    调用兼容 OpenAI 接口的大模型（默认 DeepSeek）对 B站 视频信息进行歌曲元数据识别。
+    调用兼容 OpenAI 接口的大模型（默认 DeepSeek）对 B站 视频信息进行歌曲元数据识别或按用户纠偏指令重算。
     """
     api_key = (settings.llm_api_key or "").strip()
     if not api_key:
@@ -246,11 +253,21 @@ async def identify_track_metadata(
     model_name = (settings.llm_model or "deepseek-chat").strip()
 
     effective_rule = up_rule if settings.rule_memory_enabled else None
-    context_payload = build_llm_context_payload(video, effective_rule)
-    user_message = (
-        "请根据以下 B站 视频页面信息与评论区内容，识别并输出结构化歌曲元数据 JSON：\n"
-        + json.dumps(context_payload, ensure_ascii=False, indent=2)
-    )
+    effective_global = global_rules if settings.rule_memory_enabled else None
+    context_payload = build_llm_context_payload(video, effective_rule, effective_global)
+    if correction_context:
+        context_payload["user_correction"] = correction_context
+        user_message = (
+            "用户对当前识别结果提出了明确的纠偏要求（见 user_correction）。"
+            "请严格遵照用户的纠偏指令（以及 global_memory_rules / up_memory_rule），"
+            "在尽量保留未受影响字段的前提下，重新输出完整的结构化歌曲元数据 JSON（并在 evidence 中简明说明本次修正依据）：\n"
+            + json.dumps(context_payload, ensure_ascii=False, indent=2)
+        )
+    else:
+        user_message = (
+            "请根据以下 B站 视频页面信息与评论区内容，识别并输出结构化歌曲元数据 JSON：\n"
+            + json.dumps(context_payload, ensure_ascii=False, indent=2)
+        )
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},

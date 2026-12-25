@@ -31,15 +31,18 @@ from app.config import (
 )
 from app.models import (
     AccountStatus,
+    AiCorrectRequest,
     AlignerInstallRequest,
     AlignerStatus,
     AppSettings,
     BatchSubmitRequest,
     ConfirmTrackRequest,
     CoverMode,
+    CreateGlobalRuleRequest,
     ExpandResult,
     FavFolder,
     FetchBiliSubtitleRequest,
+    GlobalRule,
     IngestRecord,
     LyricsCandidate,
     LyricsExtractContextResult,
@@ -335,6 +338,113 @@ async def delete_up_rule_endpoint(mid: int) -> dict:
     return {"deleted": deleted}
 
 
+@app.get("/api/global-rules", response_model=list[GlobalRule])
+async def list_global_rules_endpoint() -> list[GlobalRule]:
+    return rule_memory.list_global_rules()
+
+
+@app.post("/api/global-rules", response_model=GlobalRule)
+async def create_global_rule_endpoint(req: CreateGlobalRuleRequest) -> GlobalRule:
+    try:
+        return rule_memory.add_global_rule(req.rule_note, field_hint=req.field_hint)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/global-rules/{rule_id}")
+async def delete_global_rule_endpoint(rule_id: str) -> dict:
+    return {"deleted": rule_memory.delete_global_rule(rule_id)}
+
+
+@app.post("/api/tasks/{task_id}/ai-correct")
+async def ai_correct_task_endpoint(task_id: str, req: AiCorrectRequest) -> dict:
+    draft = TASKS.get(task_id)
+    if not draft:
+        raise HTTPException(status_code=404, detail="找不到该任务")
+    instruction = req.instruction.strip()
+    if not instruction:
+        raise HTTPException(status_code=400, detail="请输入让 AI 修正的指令")
+
+    settings = load_settings()
+    saved_memory = ""
+    if req.scope == "global":
+        rule_memory.add_global_rule(instruction, field_hint=req.field)
+        saved_memory = "已记住为全局规则（后续所有视频生效）"
+    elif req.scope == "up":
+        if draft.video.uploader_mid:
+            rule_memory.append_up_rule_note(
+                draft.video.uploader_mid,
+                draft.video.uploader_name,
+                instruction,
+                example_video_title=draft.video.video_title,
+            )
+            saved_memory = f"已记住为 UP 主「{draft.video.uploader_name}」专属规则"
+        else:
+            saved_memory = "当前任务缺少 UP 主 ID，仅本次修正生效"
+    else:
+        saved_memory = "仅本次修正生效（未写入规则记忆）"
+
+    up_rule = (
+        rule_memory.get_up_rule(draft.video.uploader_mid)
+        if settings.rule_memory_enabled
+        else None
+    )
+    global_rules = (
+        rule_memory.list_global_rules()
+        if settings.rule_memory_enabled
+        else []
+    )
+    correction_ctx = {
+        "target_field": req.field,
+        "instruction": instruction,
+        "scope": req.scope,
+        "current_values": req.current_values,
+    }
+    try:
+        llm_res = await llm_identifier.identify_track_metadata(
+            draft.video,
+            settings,
+            up_rule=up_rule,
+            global_rules=global_rules,
+            correction_context=correction_ctx,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AI 修正失败：{exc}") from exc
+
+    detected_type: TrackType = (
+        "original" if llm_res.track_type.value == "original" else "arrangement"
+    )
+    draft.track_type = detected_type
+    draft.original_title = llm_res.original_title.value
+    draft.version_label = llm_res.version_label.value
+    draft.arrangers = [] if detected_type == "original" else llm_res.arrangers.value
+    draft.original_artists = llm_res.original_artists.value
+    draft.source_work = llm_res.source_work.value
+    draft.confidences = {
+        "track_type": llm_res.track_type.confidence,
+        "original_title": llm_res.original_title.confidence,
+        "version_label": llm_res.version_label.confidence,
+        "arrangers": llm_res.arrangers.confidence,
+        "original_artists": llm_res.original_artists.confidence,
+        "source_work": llm_res.source_work.confidence,
+    }
+    draft.evidences = {
+        "track_type": llm_res.track_type.evidence,
+        "original_title": llm_res.original_title.evidence,
+        "version_label": llm_res.version_label.evidence,
+        "arrangers": llm_res.arrangers.evidence,
+        "original_artists": llm_res.original_artists.evidence,
+        "source_work": llm_res.source_work.evidence,
+    }
+    _persist_tasks()
+    return {
+        "task": draft.model_dump(),
+        "saved_memory": saved_memory,
+    }
+
+
 class PreviewFilenameRequest(BaseModel):
     track_type: TrackType = "arrangement"
     original_title: str = ""
@@ -463,7 +573,25 @@ async def _run_ingest_pipeline(task_id: str, url_or_bv: str) -> None:
             if settings.rule_memory_enabled
             else None
         )
-        llm_res = await llm_identifier.identify_track_metadata(video_ctx, settings, up_rule=up_rule)
+        global_rules = (
+            rule_memory.list_global_rules()
+            if settings.rule_memory_enabled
+            else []
+        )
+        llm_res = (
+            await llm_identifier.identify_track_metadata(
+                video_ctx,
+                settings,
+                up_rule=up_rule,
+                global_rules=global_rules,
+            )
+            if global_rules
+            else await llm_identifier.identify_track_metadata(
+                video_ctx,
+                settings,
+                up_rule=up_rule,
+            )
+        )
 
         detected_type: TrackType = (
             "original" if llm_res.track_type.value == "original" else "arrangement"

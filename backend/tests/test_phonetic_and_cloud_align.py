@@ -171,3 +171,74 @@ def test_worker_split_long_vad_segments_by_energy() -> None:
     # 切分点应落在 4.5s ~ 5.5s 换气静音谷值附近
     assert 4300 <= pieces[0][1] <= 5700
     assert pieces[0][1] == pieces[1][0]
+
+
+def test_ai_correct_and_global_up_rule_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BILITUNE_DATA_DIR", str(tmp_path / "data"))
+    assert AppSettings().aligner_auto_run is False
+
+    task_id = "ai_correct_test_1"
+    TASKS[task_id] = TrackDraft(
+        task_id=task_id,
+        video=VideoContext(
+            bvid="BV1CORRECT1",
+            video_title="反方向的钟 | 司凤版",
+            uploader_name="茶茶茶先森",
+            uploader_mid=522067092,
+        ),
+        original_title="反方向的钟",
+        version_label="",
+        arrangers=["司凤"],
+        original_artists=["周杰伦"],
+    )
+
+    from app.models import FieldPredictionList, FieldPredictionStr, LLMRecognitionResult
+
+    fake_llm_res = LLMRecognitionResult(
+        track_type=FieldPredictionStr(value="arrangement", confidence="high", evidence="改编翻唱"),
+        original_title=FieldPredictionStr(value="反方向的钟", confidence="high", evidence="标题提取"),
+        version_label=FieldPredictionStr(value="司凤版", confidence="high", evidence="按用户规则归入版本"),
+        arrangers=FieldPredictionList(value=["茶茶茶先森"], confidence="high", evidence="AI翻唱歌手写UP主"),
+        original_artists=FieldPredictionList(value=["周杰伦"], confidence="high", evidence="原唱"),
+        source_work=FieldPredictionStr(value="", confidence="high", evidence="流行歌"),
+    )
+
+    try:
+        client = TestClient(app)
+        with patch(
+            "app.services.llm_identifier.identify_track_metadata",
+            new=AsyncMock(return_value=fake_llm_res),
+        ):
+            resp_global = client.post(
+                f"/api/tasks/{task_id}/ai-correct",
+                json={
+                    "field": "arrangers",
+                    "instruction": "AI模型翻唱歌手写UP主",
+                    "scope": "global",
+                    "current_values": {"arrangers": ["司凤"]},
+                },
+            )
+            assert resp_global.status_code == 200
+            body = resp_global.json()
+            assert body["task"]["arrangers"] == ["茶茶茶先森"]
+            assert body["task"]["version_label"] == "司凤版"
+            assert "全局规则" in body["saved_memory"]
+
+            g_list = client.get("/api/global-rules").json()
+            assert len(g_list) == 1
+            assert g_list[0]["rule_note"] == "AI模型翻唱歌手写UP主"
+
+            resp_up = client.post(
+                f"/api/tasks/{task_id}/ai-correct",
+                json={
+                    "field": "version_label",
+                    "instruction": "司凤版保留在版本字段",
+                    "scope": "up",
+                    "current_values": {},
+                },
+            )
+            assert resp_up.status_code == 200
+            up_list = client.get("/api/up-rules").json()
+            assert any(r["uploader_mid"] == 522067092 and "司凤版" in r["rule_note"] for r in up_list)
+    finally:
+        TASKS.pop(task_id, None)
