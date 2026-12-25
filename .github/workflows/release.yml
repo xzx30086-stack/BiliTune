@@ -85,6 +85,8 @@ jobs:
           chmod +x "${{ matrix.ytdlp_dest }}" || true
 
       - name: Install Node dependencies and package Electron app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
           npm --prefix frontend ci
           npm ci
