@@ -125,8 +125,8 @@ export const api = {
     ),
   getTaskAudioUrl: (taskId: string) =>
     appendAuthQuery(`${getApiBase()}/api/tasks/${encodeURIComponent(taskId)}/audio`),
-  getTaskVideoStreamUrl: (taskId: string) =>
-    appendAuthQuery(`${getApiBase()}/api/tasks/${encodeURIComponent(taskId)}/video-stream`),
+  getTaskVideoStreamUrl: (taskId: string, qn: 32 | 64 | 80 = 64) =>
+    appendAuthQuery(`${getApiBase()}/api/tasks/${encodeURIComponent(taskId)}/video-stream?qn=${qn}`),
   updateTaskLyrics: (taskId: string, payload: { lyrics_text: string; lyrics_source: string }) =>
     requestJson<{ task: TrackDraft; updated_file: boolean; updated_lrc: boolean }>(
       `/api/tasks/${encodeURIComponent(taskId)}/lyrics`,

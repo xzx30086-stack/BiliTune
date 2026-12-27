@@ -124,6 +124,13 @@ COVER_CACHE: OrderedDict[tuple[str, str], bytes] = OrderedDict()
 TASK_ALIGN_PROGRESS: dict[str, dict] = {}
 VIDEO_STREAM_CACHE: dict[str, dict] = {}
 VIDEO_STREAM_CACHE_TTL_SEC = 45 * 60
+ALLOWED_VIDEO_STREAM_QNS = {32, 64, 80}
+
+
+def _evict_task_video_cache(task_id: str) -> None:
+    prefix = f"{task_id}:"
+    for key in [k for k in VIDEO_STREAM_CACHE if k == task_id or k.startswith(prefix)]:
+        VIDEO_STREAM_CACHE.pop(key, None)
 
 
 def _cache_cover_put(key: tuple[str, str], data: bytes) -> None:
@@ -869,7 +876,7 @@ async def delete_task_endpoint(task_id: str) -> dict:
     if task_id in TASK_ORDER:
         TASK_ORDER.remove(task_id)
     _evict_task_cover_cache(task_id)
-    VIDEO_STREAM_CACHE.pop(task_id, None)
+    _evict_task_video_cache(task_id)
     temp_folder = get_temp_dir() / task_id
     shutil.rmtree(temp_folder, ignore_errors=True)
     _persist_tasks()
@@ -936,12 +943,14 @@ async def _get_cached_video_stream_info(
     task_id: str,
     draft: TrackDraft,
     *,
+    target_qn: int = 64,
     proxy_url: str = "",
     force_refresh: bool = False,
 ) -> dict:
+    cache_key = f"{task_id}:{target_qn}"
     now = time.monotonic()
     if not force_refresh:
-        cached = VIDEO_STREAM_CACHE.get(task_id)
+        cached = VIDEO_STREAM_CACHE.get(cache_key)
         if cached and (now - float(cached.get("fetched_at") or 0.0)) < VIDEO_STREAM_CACHE_TTL_SEC:
             return cached
 
@@ -956,7 +965,7 @@ async def _get_cached_video_stream_info(
         draft.video.bvid,
         draft.video.cid,
         aid=draft.video.aid,
-        target_qn=64,
+        target_qn=target_qn,
         proxy_url=proxy_url,
     )
     entry = {
@@ -965,20 +974,27 @@ async def _get_cached_video_stream_info(
         "mime": str(info.get("mime") or "video/mp4"),
         "fetched_at": now,
     }
-    VIDEO_STREAM_CACHE[task_id] = entry
+    VIDEO_STREAM_CACHE[cache_key] = entry
     return entry
 
 
 @app.get("/api/tasks/{task_id}/video-stream")
-async def stream_task_video_endpoint(task_id: str, request: Request) -> StreamingResponse:
+async def stream_task_video_endpoint(
+    task_id: str,
+    request: Request,
+    qn: int = 64,
+) -> StreamingResponse:
     """
-    本地 HTTP Range 流式代理 B站 720P H.264/AVC 纯画面流（零落盘、自动补 Referer/Cookie、403 自动重刷）。
+    本地 HTTP Range 流式代理 B站 H.264/AVC 纯画面流（支持 480P/720P/1080P、零落盘、自动补 Referer/Cookie、403 自动重刷）。
     """
     draft = TASKS.get(task_id)
     if not draft:
         raise HTTPException(status_code=404, detail="找不到该任务")
     if not draft.video.bvid and not draft.video.aid:
         raise HTTPException(status_code=400, detail="当前任务缺少 B站 视频标识，无法加载同步画面")
+
+    target_qn = qn if qn in ALLOWED_VIDEO_STREAM_QNS else 64
+    cache_key = f"{task_id}:{target_qn}"
 
     settings = load_settings()
     proxy_url = (settings.proxy_url or "").strip()
@@ -1007,6 +1023,7 @@ async def stream_task_video_endpoint(task_id: str, request: Request) -> Streamin
             stream_info = await _get_cached_video_stream_info(
                 task_id,
                 draft,
+                target_qn=target_qn,
                 proxy_url=proxy_url,
                 force_refresh=force_refresh,
             )
@@ -1032,6 +1049,7 @@ async def stream_task_video_endpoint(task_id: str, request: Request) -> Streamin
                 passthrough_headers: dict[str, str] = {
                     "Accept-Ranges": resp.headers.get("accept-ranges") or "bytes",
                     "Cache-Control": "private, max-age=300",
+                    "X-BiliTune-Video-Qn": str(stream_info.get("qn") or target_qn),
                 }
                 for h_name in ("content-length", "content-range", "etag", "last-modified"):
                     val = resp.headers.get(h_name)
@@ -1066,7 +1084,7 @@ async def stream_task_video_endpoint(task_id: str, request: Request) -> Streamin
 
         if not need_refresh:
             break
-        VIDEO_STREAM_CACHE.pop(task_id, None)
+        VIDEO_STREAM_CACHE.pop(cache_key, None)
 
     raise HTTPException(status_code=502, detail=f"拉取 B站 同步视频画面失败（{last_error}）")
 
@@ -1557,7 +1575,7 @@ async def confirm_task_endpoint(task_id: str, req: ConfirmTrackRequest) -> Track
             pass
         draft.raw_audio_path = ""
         _evict_task_cover_cache(task_id)
-        VIDEO_STREAM_CACHE.pop(task_id, None)
+        _evict_task_video_cache(task_id)
 
         _persist_tasks()
         return draft

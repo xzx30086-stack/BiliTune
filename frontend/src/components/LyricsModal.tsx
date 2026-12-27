@@ -109,6 +109,24 @@ function formatDuration(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+const VIDEO_QUALITY_STORAGE_KEY = 'bilitune_video_quality';
+type VideoQualityQn = 32 | 64 | 80;
+const VIDEO_QUALITY_OPTIONS: { qn: VideoQualityQn; label: string }[] = [
+  { qn: 32, label: '480P' },
+  { qn: 64, label: '720P' },
+  { qn: 80, label: '1080P' },
+];
+
+function loadSavedVideoQuality(): VideoQualityQn {
+  try {
+    const raw = Number(localStorage.getItem(VIDEO_QUALITY_STORAGE_KEY));
+    if (raw === 32 || raw === 64 || raw === 80) return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 64;
+}
+
 export const LyricsModal: React.FC<Props> = ({
   open,
   taskId,
@@ -172,10 +190,23 @@ export const LyricsModal: React.FC<Props> = ({
   const [toolError, setToolError] = useState<string | null>(null);
 
   const [showVideo, setShowVideo] = useState(false);
+  const [videoQuality, setVideoQuality] = useState<VideoQualityQn>(loadSavedVideoQuality);
   const [videoLoading, setVideoLoading] = useState(false);
   const [videoError, setVideoError] = useState<string | null>(null);
   const [videoReloadKey, setVideoReloadKey] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const handleSelectVideoQuality = (qn: VideoQualityQn) => {
+    if (qn === videoQuality) return;
+    setVideoQuality(qn);
+    setVideoError(null);
+    setVideoLoading(true);
+    try {
+      localStorage.setItem(VIDEO_QUALITY_STORAGE_KEY, String(qn));
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     if (open) {
@@ -662,13 +693,13 @@ export const LyricsModal: React.FC<Props> = ({
 
             {renderProgressCard()}
 
-            {/* 可选 720P 同步视频画面（按需流式代理，支持画中画悬浮） */}
+            {/* 可选同步视频画面（按需流式代理，支持 480P/720P/1080P 切换与画中画悬浮） */}
             {showVideo && (
               <div className="relative rounded-xl overflow-hidden bg-slate-950 border border-slate-200 shadow-2xs aspect-video">
                 <video
                   key={videoReloadKey}
                   ref={videoRef}
-                  src={api.getTaskVideoStreamUrl(taskId)}
+                  src={api.getTaskVideoStreamUrl(taskId, videoQuality)}
                   muted
                   playsInline
                   preload="auto"
@@ -690,7 +721,7 @@ export const LyricsModal: React.FC<Props> = ({
                 {videoLoading && !videoError && (
                   <div className="absolute inset-0 flex items-center justify-center bg-slate-950/55 text-white text-xs gap-1.5 pointer-events-none">
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    加载 720P 画面…
+                    加载 {videoQuality === 80 ? '1080P' : videoQuality === 32 ? '480P' : '720P'} 画面…
                   </div>
                 )}
 
@@ -710,6 +741,24 @@ export const LyricsModal: React.FC<Props> = ({
                     </button>
                   </div>
                 )}
+
+                <div className="absolute top-2 left-2 flex items-center rounded-lg bg-slate-900/70 p-0.5 backdrop-blur-xs">
+                  {VIDEO_QUALITY_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.qn}
+                      type="button"
+                      onClick={() => handleSelectVideoQuality(opt.qn)}
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] font-medium transition ${
+                        videoQuality === opt.qn
+                          ? 'bg-pink-600 text-white shadow-2xs'
+                          : 'text-white/75 hover:text-white'
+                      }`}
+                      title={opt.qn === 80 ? '1080P（需已登录 B站账号，否则自动回退最高可用画质）' : opt.label}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
 
                 <div className="absolute top-2 right-2 flex items-center gap-1">
                   {typeof document !== 'undefined' && document.pictureInPictureEnabled && (

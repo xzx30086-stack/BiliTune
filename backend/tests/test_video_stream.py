@@ -40,6 +40,11 @@ def test_select_best_avc_dash_video_prefers_720p_avc() -> None:
     assert res["codecid"] == 7
     assert res["urls"] == ["https://cdn/720_avc.m4s", "https://cdn-bak/720_avc.m4s"]
 
+    res_1080 = bilibili.select_best_avc_dash_video(playurl_data, target_qn=80)
+    assert res_1080["qn"] == 80
+    assert res_1080["codecid"] == 7
+    assert res_1080["urls"] == ["https://cdn/1080_avc.m4s"]
+
 
 def test_select_best_avc_dash_video_falls_back_to_480p_and_durl() -> None:
     only_480 = {
@@ -75,6 +80,9 @@ def test_video_stream_proxy_range_auth_and_403_refresh(monkeypatch: pytest.Monke
     async def fake_resolve(*args, **kwargs):
         nonlocal resolve_calls
         resolve_calls += 1
+        req_qn = kwargs.get("target_qn", 64)
+        if req_qn == 80:
+            return {"urls": ["https://cdn.example/fresh_1080.m4s"], "qn": 80, "mime": "video/mp4"}
         if resolve_calls == 1:
             return {"urls": ["https://cdn.example/expired.m4s"], "qn": 64, "mime": "video/mp4"}
         return {"urls": ["https://cdn.example/fresh.m4s"], "qn": 64, "mime": "video/mp4"}
@@ -126,7 +134,18 @@ def test_video_stream_proxy_range_auth_and_403_refresh(monkeypatch: pytest.Monke
             assert r_ok.content == b"01234"
             assert r_ok.headers["content-range"] == f"bytes 0-4/{len(raw_video_bytes)}"
             assert r_ok.headers["accept-ranges"] == "bytes"
+            assert r_ok.headers["x-bilitune-video-qn"] == "64"
             assert resolve_calls == 2
+
+            # 3. 切换至 1080P (?qn=80) 使用独立缓存键并透传 1080P 流
+            r_1080 = client.get(
+                f"/api/tasks/{task_id}/video-stream?qn=80&token=secret-video-token",
+                headers={"Range": "bytes=0-4"},
+            )
+            assert r_1080.status_code == 206
+            assert r_1080.headers["x-bilitune-video-qn"] == "80"
+            assert resolve_calls == 3
     finally:
         TASKS.pop(task_id, None)
-        VIDEO_STREAM_CACHE.pop(task_id, None)
+        for k in [k for k in VIDEO_STREAM_CACHE if k.startswith(task_id)]:
+            VIDEO_STREAM_CACHE.pop(k, None)
