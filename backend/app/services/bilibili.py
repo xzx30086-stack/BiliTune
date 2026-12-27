@@ -249,7 +249,9 @@ def _build_client(
     headers = {
         "User-Agent": DEFAULT_USER_AGENT,
         "Referer": BILIBILI_REFERER,
+        "Origin": "https://www.bilibili.com",
         "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     }
     kwargs: dict[str, Any] = {
         "headers": headers,
@@ -309,12 +311,16 @@ async def resolve_bilibili_target(
             await active_client.aclose()
 
 
-async def _ensure_finger_cookies(client: httpx.AsyncClient) -> None:
+async def _ensure_finger_cookies(
+    client: httpx.AsyncClient,
+    *,
+    force_refresh: bool = False,
+) -> None:
     """请求 `/x/frontend/finger/spi` 补齐 `buvid3` 与 `buvid4` 设备指纹防风控。"""
-    if client.cookies.get("buvid3") and client.cookies.get("buvid4"):
+    if not force_refresh and client.cookies.get("buvid3") and client.cookies.get("buvid4"):
         return
 
-    if _FINGER_CACHE.get("buvid3") and _FINGER_CACHE.get("buvid4"):
+    if not force_refresh and _FINGER_CACHE.get("buvid3") and _FINGER_CACHE.get("buvid4"):
         client.cookies.set("buvid3", _FINGER_CACHE["buvid3"], domain=".bilibili.com")
         client.cookies.set("buvid4", _FINGER_CACHE["buvid4"], domain=".bilibili.com")
         return

@@ -387,3 +387,75 @@ async def test_expand_input_all_five_formats(isolated_bili_env: Path) -> None:
         res_single = await bili_account.expand_input("BV1sgl411c71", client=client)
         assert res_single.kind == "video"
         assert len(res_single.items) == 1
+
+
+@pytest.mark.asyncio
+async def test_fav_folder_412_retry_and_recovery(
+    isolated_bili_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(bili_account, "_PAGE_PACE_DELAY_SEC", 0.0)
+    monkeypatch.setattr(bili_account, "_RETRY_412_BASE_DELAY_SEC", 0.0)
+
+    pn2_attempts = 0
+    spi_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal pn2_attempts, spi_calls
+        if request.url.path == "/x/frontend/finger/spi":
+            spi_calls += 1
+            return _json_response({"code": 0, "data": {"b_3": f"b3_{spi_calls}", "b_4": f"b4_{spi_calls}"}})
+        if request.url.path == "/x/v3/fav/resource/list":
+            qs = urllib.parse.parse_qs(request.url.query.decode())
+            pn = int(qs.get("pn", ["1"])[0])
+            if pn == 1:
+                return _json_response(
+                    {
+                        "code": 0,
+                        "data": {
+                            "info": {"title": "防412收藏夹"},
+                            "has_more": True,
+                            "medias": [
+                                {
+                                    "id": 1,
+                                    "type": 2,
+                                    "attr": 0,
+                                    "bvid": "BV1page1test1",
+                                    "title": "第一页曲目",
+                                    "duration": 180,
+                                    "upper": {"name": "UP1"},
+                                }
+                            ],
+                        },
+                    }
+                )
+            pn2_attempts += 1
+            if pn2_attempts == 1:
+                return httpx.Response(412, text="Precondition Failed")
+            return _json_response(
+                {
+                    "code": 0,
+                    "data": {
+                        "has_more": False,
+                        "medias": [
+                            {
+                                "id": 2,
+                                "type": 2,
+                                "attr": 0,
+                                "bvid": "BV1page2test2",
+                                "title": "第二页曲目",
+                                "duration": 200,
+                                "upper": {"name": "UP2"},
+                            }
+                        ],
+                    },
+                }
+            )
+        raise AssertionError(f"Unexpected: {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        res = await bili_account.fetch_fav_folder_detail(164063433, client=client)
+        assert res.title == "防412收藏夹"
+        assert [it.bvid for it in res.items] == ["BV1page1test1", "BV1page2test2"]
+        assert pn2_attempts == 2
+        assert spi_calls >= 2

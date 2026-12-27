@@ -1,6 +1,7 @@
 """B站 Web 扫码登录、账号信息、收藏夹管理及批量链接展开服务。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -42,6 +43,48 @@ _COOKIE_KEYS_TO_PERSIST = (
     "buvid4",
     "b_nut",
 )
+
+# 收藏夹/合集翻页间隔与 412 风控退避参数（单测可 monkeypatch 为 0 以加速）
+_PAGE_PACE_DELAY_SEC = 0.45
+_RETRY_412_BASE_DELAY_SEC = 1.2
+_SPACE_HEADERS = {
+    "Referer": "https://space.bilibili.com/",
+    "Origin": "https://space.bilibili.com",
+}
+
+
+async def _get_with_412_retry(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    params: Optional[dict[str, Any]] = None,
+    headers: Optional[dict[str, str]] = None,
+    action: str = "请求 B站 接口",
+    max_retries: int = 3,
+) -> httpx.Response:
+    """带 HTTP 412 风控退避与设备指纹自动刷新的 GET 请求封装。"""
+    for attempt in range(max_retries + 1):
+        resp = await client.get(url, params=params, headers=headers)
+        if resp.status_code != 412:
+            resp.raise_for_status()
+            return resp
+        if attempt >= max_retries:
+            break
+        wait_sec = _RETRY_412_BASE_DELAY_SEC * (attempt + 1)
+        logger.warning(
+            "%s触发 B站 412 风控 (第 %d/%d 次)，刷新设备指纹并在 %.1fs 后重试: %s",
+            action,
+            attempt + 1,
+            max_retries,
+            wait_sec,
+            url,
+        )
+        await bilibili._ensure_finger_cookies(client, force_refresh=True)
+        if wait_sec > 0:
+            await asyncio.sleep(wait_sec)
+    raise RuntimeError(
+        f"{action}触发 B站 风控限流 (HTTP 412)，请稍等几秒后重试（建议确认已登录 B站 账号）"
+    )
 
 
 def _save_cookies_atomic(cookies: dict[str, str]) -> None:
@@ -240,11 +283,13 @@ async def list_my_fav_folders(
     try:
         await bilibili._ensure_finger_cookies(active_client)
         mid = await _resolve_mid_for_fav(active_client, cookies)
-        resp = await active_client.get(
+        resp = await _get_with_412_retry(
+            active_client,
             "https://api.bilibili.com/x/v3/fav/folder/created/list-all",
             params={"up_mid": mid},
+            headers=_SPACE_HEADERS,
+            action="获取收藏夹列表",
         )
-        resp.raise_for_status()
         payload = resp.json()
         _raise_if_bili_error(payload, "获取收藏夹列表")
         data = payload.get("data") or {}
@@ -283,7 +328,10 @@ async def fetch_fav_folder_detail(
         pn = 1
 
         while pn <= max_pages and len(items) < max_items:
-            resp = await active_client.get(
+            if pn > 1 and _PAGE_PACE_DELAY_SEC > 0:
+                await asyncio.sleep(_PAGE_PACE_DELAY_SEC)
+            resp = await _get_with_412_retry(
+                active_client,
                 "https://api.bilibili.com/x/v3/fav/resource/list",
                 params={
                     "media_id": media_id,
@@ -291,8 +339,9 @@ async def fetch_fav_folder_detail(
                     "ps": 20,
                     "platform": "web",
                 },
+                headers=_SPACE_HEADERS,
+                action="读取收藏夹内容",
             )
-            resp.raise_for_status()
             payload = resp.json()
             _raise_if_bili_error(payload, "读取收藏夹内容")
             data = payload.get("data") or {}
@@ -436,7 +485,10 @@ async def _fetch_collection_result(
     max_pages = 50
 
     while page_num <= max_pages:
-        resp = await client.get(
+        if page_num > 1 and _PAGE_PACE_DELAY_SEC > 0:
+            await asyncio.sleep(_PAGE_PACE_DELAY_SEC)
+        resp = await _get_with_412_retry(
+            client,
             "https://api.bilibili.com/x/polymer/web-space/seasons_archives_list",
             params={
                 "mid": mid,
@@ -445,8 +497,9 @@ async def _fetch_collection_result(
                 "page_num": page_num,
                 "page_size": page_size,
             },
+            headers=_SPACE_HEADERS,
+            action="读取合集列表",
         )
-        resp.raise_for_status()
         payload = resp.json()
         _raise_if_bili_error(payload, "读取合集列表")
         data = payload.get("data") or {}
