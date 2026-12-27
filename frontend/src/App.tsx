@@ -587,6 +587,60 @@ export default function App() {
     }
   }, [settings]);
 
+  const handleUpdateCompletedTask = async (task: TrackDraft) => {
+    const ed = edits[task.task_id];
+    if (!ed) return;
+    if (!ed.original_title.trim()) {
+      setBannerError(
+        ed.track_type === 'original'
+          ? '请先填写「曲名」后再更新音乐文件'
+          : '请先填写「原曲名」后再更新音乐文件',
+      );
+      return;
+    }
+    setConfirmingIds((prev) => ({ ...prev, [task.task_id]: true }));
+    setBannerError(null);
+    const payload: ConfirmTrackPayload = {
+      track_type: ed.track_type,
+      original_title: ed.original_title.trim(),
+      version_label: ed.version_label.trim(),
+      arrangers: ed.track_type === 'original' ? [] : splitArtistInput(ed.arrangers_input),
+      original_artists: splitArtistInput(ed.original_artists_input),
+      source_work: ed.source_work.trim(),
+      album: ed.album.trim(),
+      publish_date: ed.publish_date.trim(),
+      cover_mode: ed.cover_mode,
+      audio_format: ed.audio_format,
+      lyrics_text: ed.lyrics_text,
+      lyrics_source: ed.lyrics_source,
+      remember_up_rule: ed.remember_up_rule,
+      up_rule_track_type: ed.up_rule_track_type,
+      up_rule_note: ed.up_rule_note.trim(),
+    };
+    try {
+      const updated = await api.updateTaskMetadata(task.task_id, payload);
+      setTasks((prev) => prev.map((t) => (t.task_id === updated.task_id ? updated : t)));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '更新已入库音乐文件失败';
+      if (/不存在|已被移动/.test(msg)) {
+        const relocated = await handleRelocateSavedFile(task);
+        if (relocated) {
+          try {
+            const retried = await api.updateTaskMetadata(task.task_id, payload);
+            setTasks((prev) => prev.map((t) => (t.task_id === retried.task_id ? retried : t)));
+            return;
+          } catch (retryErr) {
+            setBannerError(retryErr instanceof Error ? retryErr.message : '更新已入库音乐文件失败');
+            return;
+          }
+        }
+      }
+      setBannerError(msg);
+    } finally {
+      setConfirmingIds((prev) => ({ ...prev, [task.task_id]: false }));
+    }
+  };
+
   const handleAiCorrectField = async (
     task: TrackDraft,
     ed: RowEditState,
@@ -617,7 +671,14 @@ export default function App() {
       original_artists_input: updated.original_artists.join('; '),
       source_work: updated.source_work,
     });
-    return res.saved_memory;
+    if (res.file_sync_warning) {
+      setBannerError(`AI 已修正信息，但未能同步到原音乐文件（${res.file_sync_warning}），请点击「更新入库文件」定位新文件`);
+    }
+    return res.file_sync_warning
+      ? `${res.saved_memory}（待重新定位音乐文件）`
+      : task.status === 'completed'
+      ? `${res.saved_memory}，已同步更新音乐文件`
+      : res.saved_memory;
   };
 
   const activeCoverTask = tasks.find((t) => t.task_id === coverModalTask) || null;
@@ -911,6 +972,21 @@ export default function App() {
             const isDone = task.status === 'completed';
             const isFailed = task.status === 'failed';
             const isConfirming = Boolean(confirmingIds[task.task_id]);
+            const isCompletedDirty = Boolean(
+              isDone &&
+                ed &&
+                (ed.track_type !== (task.track_type || 'arrangement') ||
+                  ed.original_title.trim() !== (task.original_title || '').trim() ||
+                  ed.version_label.trim() !== (task.version_label || '').trim() ||
+                  (ed.track_type === 'original' ? '' : splitArtistInput(ed.arrangers_input).join('; ')) !==
+                    (task.track_type === 'original' ? '' : (task.arrangers || []).join('; ')) ||
+                  splitArtistInput(ed.original_artists_input).join('; ') !==
+                    (task.original_artists || []).join('; ') ||
+                  ed.source_work.trim() !== (task.source_work || '').trim() ||
+                  ed.album.trim() !== (task.album || '').trim() ||
+                  ed.publish_date.trim() !== (task.publish_date || task.video.publish_date || '').trim() ||
+                  ed.cover_mode !== task.cover_mode),
+            );
 
             const finalTitle = ed
               ? composeFinalTitle(ed.original_title, ed.version_label)
@@ -1088,7 +1164,7 @@ export default function App() {
                     <div className="flex lg:flex-col items-center lg:items-start gap-3 shrink-0">
                       <button
                         type="button"
-                        disabled={isDone}
+                        disabled={!task.raw_cover_path}
                         onClick={() => setCoverModalTask(task.task_id)}
                         className="group relative w-28 h-28 rounded-xl border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center shadow-2xs"
                         title="点击对比和切换 3 种封面裁剪模式"
@@ -1102,7 +1178,7 @@ export default function App() {
                         ) : (
                           <ImageIcon className="w-8 h-8 text-slate-300" />
                         )}
-                        {!isDone && (
+                        {task.raw_cover_path && (
                           <span className="absolute inset-x-0 bottom-0 bg-slate-900/70 text-white text-[11px] py-1 text-center opacity-90 group-hover:bg-pink-600 transition">
                             切换封面模式
                           </span>
@@ -1145,7 +1221,7 @@ export default function App() {
                           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
                             <button
                               type="button"
-                              disabled={isDone}
+                              disabled={task.status === 'saving'}
                               onClick={() =>
                                 updateEdit(task.task_id, {
                                   track_type: 'arrangement',
@@ -1166,7 +1242,7 @@ export default function App() {
                             </button>
                             <button
                               type="button"
-                              disabled={isDone}
+                              disabled={task.status === 'saving'}
                               onClick={() =>
                                 updateEdit(task.task_id, {
                                   track_type: 'original',
@@ -1190,7 +1266,7 @@ export default function App() {
                             evidence={task.evidences.track_type}
                             confidence={task.confidences.track_type}
                             uploaderName={task.video.uploader_name}
-                            disabled={isDone}
+                            disabled={task.status === 'saving'}
                             onSubmitCorrection={(inst, sc) =>
                               handleAiCorrectField(task, ed, 'track_type', inst, sc)
                             }
@@ -1212,7 +1288,7 @@ export default function App() {
                               evidence={task.evidences.original_title}
                               confidence={task.confidences.original_title}
                               uploaderName={task.video.uploader_name}
-                              disabled={isDone}
+                              disabled={task.status === 'saving'}
                               onSubmitCorrection={(inst, sc) =>
                                 handleAiCorrectField(task, ed, 'original_title', inst, sc)
                               }
@@ -1220,7 +1296,7 @@ export default function App() {
                           </div>
                           <input
                             type="text"
-                            disabled={isDone}
+                            disabled={task.status === 'saving'}
                             value={ed.original_title}
                             onChange={(e) =>
                               updateEdit(task.task_id, { original_title: e.target.value })
@@ -1243,7 +1319,7 @@ export default function App() {
                               evidence={task.evidences.version_label}
                               confidence={task.confidences.version_label}
                               uploaderName={task.video.uploader_name}
-                              disabled={isDone}
+                              disabled={task.status === 'saving'}
                               onSubmitCorrection={(inst, sc) =>
                                 handleAiCorrectField(task, ed, 'version_label', inst, sc)
                               }
@@ -1251,7 +1327,7 @@ export default function App() {
                           </div>
                           <input
                             type="text"
-                            disabled={isDone}
+                            disabled={task.status === 'saving'}
                             value={ed.version_label}
                             onChange={(e) =>
                               updateEdit(task.task_id, { version_label: e.target.value })
@@ -1279,7 +1355,7 @@ export default function App() {
                               evidence={task.evidences.arrangers}
                               confidence={task.confidences.arrangers}
                               uploaderName={task.video.uploader_name}
-                              disabled={isDone}
+                              disabled={task.status === 'saving'}
                               onSubmitCorrection={(inst, sc) =>
                                 handleAiCorrectField(task, ed, 'arrangers', inst, sc)
                               }
@@ -1287,7 +1363,7 @@ export default function App() {
                           </div>
                           <input
                             type="text"
-                            disabled={isDone || ed.track_type === 'original'}
+                            disabled={task.status === 'saving' || ed.track_type === 'original'}
                             value={ed.track_type === 'original' ? '' : ed.arrangers_input}
                             placeholder={ed.track_type === 'original' ? '原曲模式不填改编者' : ''}
                             onChange={(e) =>
@@ -1315,7 +1391,7 @@ export default function App() {
                               evidence={task.evidences.original_artists}
                               confidence={task.confidences.original_artists}
                               uploaderName={task.video.uploader_name}
-                              disabled={isDone}
+                              disabled={task.status === 'saving'}
                               onSubmitCorrection={(inst, sc) =>
                                 handleAiCorrectField(task, ed, 'original_artists', inst, sc)
                               }
@@ -1323,7 +1399,7 @@ export default function App() {
                           </div>
                           <input
                             type="text"
-                            disabled={isDone}
+                            disabled={task.status === 'saving'}
                             value={ed.original_artists_input}
                             onChange={(e) =>
                               updateEdit(task.task_id, { original_artists_input: e.target.value })
@@ -1348,7 +1424,7 @@ export default function App() {
                               evidence={task.evidences.source_work}
                               confidence={task.confidences.source_work}
                               uploaderName={task.video.uploader_name}
-                              disabled={isDone}
+                              disabled={task.status === 'saving'}
                               onSubmitCorrection={(inst, sc) =>
                                 handleAiCorrectField(task, ed, 'source_work', inst, sc)
                               }
@@ -1356,7 +1432,7 @@ export default function App() {
                           </div>
                           <input
                             type="text"
-                            disabled={isDone}
+                            disabled={task.status === 'saving'}
                             value={ed.source_work}
                             onChange={(e) =>
                               updateEdit(task.task_id, { source_work: e.target.value })
@@ -1374,7 +1450,7 @@ export default function App() {
                           </label>
                           <input
                             type="text"
-                            disabled={isDone}
+                            disabled={task.status === 'saving'}
                             value={ed.publish_date}
                             onChange={(e) =>
                               updateEdit(task.task_id, { publish_date: e.target.value })
@@ -1390,7 +1466,7 @@ export default function App() {
                           </label>
                           <input
                             type="text"
-                            disabled={isDone}
+                            disabled={task.status === 'saving'}
                             value={ed.album}
                             onChange={(e) => updateEdit(task.task_id, { album: e.target.value })}
                             placeholder="默认留空"
@@ -1436,7 +1512,7 @@ export default function App() {
                         <div className="text-slate-500 font-mono truncate">
                           文件名：
                           <span className="text-pink-700 font-semibold">
-                            {isDone && task.saved_output_path
+                            {isDone && task.saved_output_path && !isCompletedDirty
                               ? task.saved_output_path.split(/[\\/]/).pop()
                               : filenamePreviews[task.task_id] || '计算中…'}
                           </span>
@@ -1497,13 +1573,33 @@ export default function App() {
 
                         <div className="flex items-center gap-2 ml-auto">
                           {isDone && task.saved_output_path ? (
-                            <button
-                              type="button"
-                              onClick={() => handleRevealFile(task)}
-                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition"
-                            >
-                              <FolderCheck className="w-4 h-4" /> 打开所在位置
-                            </button>
+                            <>
+                              {isCompletedDirty && (
+                                <button
+                                  type="button"
+                                  disabled={isConfirming}
+                                  onClick={() => handleUpdateCompletedTask(task)}
+                                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-700 disabled:opacity-50 text-white text-xs font-semibold shadow-xs transition"
+                                >
+                                  {isConfirming ? (
+                                    <>
+                                      <Loader2 className="w-4 h-4 animate-spin" /> 更新文件中…
+                                    </>
+                                  ) : (
+                                    <>
+                                      <CheckCircle2 className="w-4 h-4" /> 更新入库文件
+                                    </>
+                                  )}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleRevealFile(task)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition"
+                              >
+                                <FolderCheck className="w-4 h-4" /> 打开所在位置
+                              </button>
+                            </>
                           ) : (
                             <button
                               type="button"

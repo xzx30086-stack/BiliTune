@@ -480,9 +480,20 @@ async def ai_correct_task_endpoint(task_id: str, req: AiCorrectRequest) -> dict:
         "source_work": llm_res.source_work.evidence,
     }
     _persist_tasks()
+
+    # 若任务已入库，AI 纠偏后自动尝试同步更新已入库音频文件标签与文件名
+    file_sync_warning = ""
+    if draft.status == "completed" and draft.saved_output_path:
+        try:
+            await _sync_metadata_to_saved_file(draft, settings, cover_changed=False)
+            _persist_tasks()
+        except Exception as sync_exc:
+            file_sync_warning = str(sync_exc)
+
     return {
         "task": draft.model_dump(),
         "saved_memory": saved_memory,
+        "file_sync_warning": file_sync_warning,
     }
 
 
@@ -1030,6 +1041,170 @@ async def relocate_task_output_path_endpoint(
         )
 
     return {"task": draft.model_dump()}
+
+
+async def _sync_metadata_to_saved_file(
+    draft: TrackDraft,
+    settings: AppSettings,
+    *,
+    cover_changed: bool = False,
+) -> None:
+    """将 draft 的最新元数据原地无损写回已入库音频文件（含可选封面更新、同步重命名与同名 .lrc 更新）。"""
+    if not draft.saved_output_path:
+        raise FileNotFoundError("该任务尚未记录已入库文件路径")
+    saved_audio = Path(draft.saved_output_path)
+    if not saved_audio.is_file():
+        raise FileNotFoundError(f"已入库音频文件不存在或已被移动：{saved_audio}")
+
+    effective_arrangers = [] if draft.track_type == "original" else draft.arrangers
+    final_title = compose_final_title(draft.original_title, draft.version_label)
+    final_artist = compose_final_artist(effective_arrangers, draft.original_artists)
+    final_comment = compose_final_comment(
+        draft.source_work, draft.video.bvid, draft.video.webpage_url
+    )
+    date_to_write = draft.publish_date.strip() if settings.write_date_tag else ""
+    lyrics_to_embed = draft.lyrics_text.strip() if settings.lyrics_embed else ""
+
+    cover_bytes: Optional[bytes] = None
+    cover_mime = "image/jpeg"
+    if cover_changed and draft.raw_cover_path and Path(draft.raw_cover_path).exists():
+        cover_bytes, cover_mime = await asyncio.to_thread(
+            cover.process_cover_file, draft.raw_cover_path, draft.cover_mode
+        )
+
+    tag_payload = TagPayload(
+        title=final_title,
+        artist=final_artist,
+        album=draft.album.strip(),
+        date=date_to_write,
+        comment=final_comment,
+        lyrics=lyrics_to_embed,
+        cover_bytes=cover_bytes,
+        cover_mime=cover_mime,
+    )
+    await asyncio.to_thread(tagger.write_audio_tags, saved_audio, tag_payload)
+
+    # 按当前命名模板与正则规则检查是否需要同步重命名
+    regex_rule_pairs = [
+        (r.pattern, r.replacement)
+        for r in settings.filename_regex_rules
+        if r.enabled and r.pattern.strip()
+    ]
+    stem = namer.render_filename_stem(
+        settings.filename_template,
+        title=final_title,
+        artist=final_artist,
+        original_title=draft.original_title.strip(),
+        version=draft.version_label.strip(),
+        arranger="; ".join(a.strip() for a in effective_arrangers if a.strip()),
+        original_artist="; ".join(a.strip() for a in draft.original_artists if a.strip()),
+        bvid=draft.video.bvid,
+        uploader=draft.video.uploader_name,
+        regex_pattern=settings.filename_regex_pattern,
+        regex_replacement=settings.filename_regex_replacement,
+        regex_rules=regex_rule_pairs,
+    )
+
+    old_lrc = (
+        Path(draft.saved_lrc_path)
+        if draft.saved_lrc_path
+        else saved_audio.with_suffix(".lrc")
+    )
+    had_lrc = old_lrc.is_file()
+
+    target_dir = saved_audio.parent
+    ext = saved_audio.suffix
+    desired_path = target_dir / f"{stem}{ext}"
+    final_audio_path = saved_audio
+    if desired_path.resolve() != saved_audio.resolve():
+        if desired_path.exists():
+            desired_path = namer.resolve_unique_path(target_dir, stem, ext, bvid=draft.video.bvid)
+        saved_audio.replace(desired_path)
+        final_audio_path = desired_path
+        draft.saved_output_path = str(final_audio_path)
+
+    # 同步处理同名 .lrc 文件
+    new_lrc = final_audio_path.with_suffix(".lrc")
+    if settings.lyrics_export_lrc or had_lrc:
+        if had_lrc and old_lrc.resolve() != new_lrc.resolve():
+            try:
+                old_lrc.replace(new_lrc)
+            except OSError:
+                pass
+        if draft.lyrics_text.strip():
+            new_lrc.write_text(draft.lyrics_text.strip() + "\n", encoding="utf-8")
+            draft.saved_lrc_path = str(new_lrc)
+        elif new_lrc.is_file():
+            try:
+                new_lrc.unlink()
+            except OSError:
+                pass
+            draft.saved_lrc_path = ""
+
+    # 同步更新去重记录中的标题、艺术家与最新文件路径
+    if draft.video.bvid:
+        ingest_registry.mark_ingested(
+            draft.video.bvid,
+            draft.video.page,
+            title=final_title,
+            artist=final_artist,
+            output_path=str(final_audio_path),
+        )
+
+
+@app.put("/api/tasks/{task_id}/metadata", response_model=TrackDraft)
+async def update_completed_task_metadata_endpoint(
+    task_id: str,
+    req: ConfirmTrackRequest,
+) -> TrackDraft:
+    """原地更新已入库曲目的所有歌曲信息（标题/版本/改编者/原作者/出处/日期/专辑/封面/歌词），同步更新音乐文件与文件名。"""
+    draft = TASKS.get(task_id)
+    if not draft:
+        raise HTTPException(status_code=404, detail="找不到该任务")
+    if draft.status != "completed" or not draft.saved_output_path:
+        raise HTTPException(status_code=400, detail="该任务尚未入库，请直接使用确认写入音乐库")
+
+    settings = load_settings()
+    cover_changed = req.cover_mode != draft.cover_mode
+    effective_arrangers = [] if req.track_type == "original" else req.arrangers
+
+    draft.track_type = req.track_type
+    draft.original_title = req.original_title.strip()
+    draft.version_label = req.version_label.strip()
+    draft.arrangers = effective_arrangers
+    draft.original_artists = req.original_artists
+    draft.source_work = req.source_work.strip()
+    draft.album = req.album.strip()
+    draft.publish_date = req.publish_date.strip()
+    draft.cover_mode = req.cover_mode
+    draft.lyrics_text = req.lyrics_text
+    if req.lyrics_source:
+        draft.lyrics_source = req.lyrics_source
+
+    try:
+        await _sync_metadata_to_saved_file(draft, settings, cover_changed=cover_changed)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"更新已入库音乐文件失败：{exc}") from exc
+
+    if settings.rule_memory_enabled and req.remember_up_rule and draft.video.uploader_mid:
+        final_title = compose_final_title(draft.original_title, draft.version_label)
+        final_artist = compose_final_artist(effective_arrangers, draft.original_artists)
+        rule_memory.upsert_up_rule(
+            UpRule(
+                uploader_mid=draft.video.uploader_mid,
+                uploader_name=draft.video.uploader_name,
+                default_track_type=req.up_rule_track_type,
+                rule_note=req.up_rule_note.strip()
+                or f"参考示例：{draft.video.video_title} → {final_title} - {final_artist}",
+                example_video_title=draft.video.video_title,
+                example_output_summary=f"{final_title} - {final_artist}",
+            )
+        )
+
+    _persist_tasks()
+    return draft
 
 
 @app.post("/api/tasks/{task_id}/confirm", response_model=TrackDraft)

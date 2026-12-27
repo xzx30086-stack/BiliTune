@@ -325,5 +325,37 @@ def test_update_lyrics_on_completed_task_updates_saved_mp3_and_lrc(
         )
         assert resp_again.status_code == 200
         assert tagger.read_audio_tags_summary(moved_mp3)["lyrics"] == "[00:03.00]再次修改"
+
+        # 测试已入库后原地更新全部歌曲信息（标题/版本/改编者/原作者/专辑）并同步重命名文件
+        resp_meta = client.put(
+            f"/api/tasks/{task_id}/metadata",
+            json={
+                "track_type": "arrangement",
+                "original_title": "反方向的钟",
+                "version_label": "司凤版",
+                "arrangers": ["茶茶茶先森"],
+                "original_artists": ["周杰伦"],
+                "source_work": "",
+                "album": "",
+                "publish_date": "2025-10-08",
+                "cover_mode": "crop_square",
+                "audio_format": "original",
+                "lyrics_text": "[00:03.00]再次修改",
+                "lyrics_source": "手动校对",
+                "remember_up_rule": False,
+                "up_rule_track_type": "auto",
+                "up_rule_note": "",
+            },
+        )
+        assert resp_meta.status_code == 200
+        updated_task = resp_meta.json()
+        renamed_path = Path(updated_task["saved_output_path"])
+        assert renamed_path.is_file()
+        assert renamed_path.name == "反方向的钟（司凤版） - 茶茶茶先森; 周杰伦.mp3"
+        assert not moved_mp3.exists()
+        meta_summary = tagger.read_audio_tags_summary(renamed_path)
+        assert meta_summary["title"] == "反方向的钟（司凤版）"
+        assert meta_summary["artist"] == "茶茶茶先森; 周杰伦"
+        assert meta_summary["lyrics"] == "[00:03.00]再次修改"
     finally:
         TASKS.pop(task_id, None)

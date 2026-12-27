@@ -112,6 +112,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  updateTaskMetadata: (taskId: string, payload: ConfirmTrackPayload) =>
+    requestJson<TrackDraft>(`/api/tasks/${encodeURIComponent(taskId)}/metadata`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   getCoverPreviewUrl: (taskId: string, mode: CoverMode, cacheBuster = '') =>
     appendAuthQuery(
       `${getApiBase()}/api/tasks/${encodeURIComponent(taskId)}/cover-preview?mode=${mode}${
@@ -178,7 +183,7 @@ export const api = {
       current_values: Record<string, unknown>;
     },
   ) =>
-    requestJson<{ task: TrackDraft; saved_memory: string }>(
+    requestJson<{ task: TrackDraft; saved_memory: string; file_sync_warning?: string }>(
       `/api/tasks/${encodeURIComponent(taskId)}/ai-correct`,
       {
         method: 'POST',
