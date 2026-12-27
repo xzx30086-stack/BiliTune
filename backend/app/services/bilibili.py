@@ -745,8 +745,8 @@ async def resolve_bilibili_video_stream_url(
 
     cookies = load_saved_cookies()
     async with _build_client(proxy_url=proxy_url, cookies=cookies, transport=transport) as client:
-        await _ensure_device_fingerprint(client)
-        img_key, sub_key = await get_wbi_keys(client)
+        await _ensure_finger_cookies(client)
+        img_key, sub_key = await _get_wbi_keys(client)
 
         params: dict[str, Any] = {
             "cid": int(cid),

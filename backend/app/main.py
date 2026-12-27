@@ -1057,7 +1057,7 @@ async def stream_task_video_endpoint(
                         passthrough_headers[h_name.title()] = val
 
                 media_type = resp.headers.get("content-type") or stream_info.get("mime") or "video/mp4"
-                if media_type == "application/octet-stream":
+                if "octet-stream" in media_type.lower():
                     media_type = "video/mp4"
 
                 async def _iter_chunks():

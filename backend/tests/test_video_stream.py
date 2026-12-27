@@ -66,6 +66,55 @@ def test_select_best_avc_dash_video_falls_back_to_480p_and_durl() -> None:
     assert res_durl["urls"] == ["https://cdn/legacy.mp4", "https://cdn-bak/legacy.mp4"]
 
 
+@pytest.mark.asyncio
+async def test_resolve_bilibili_video_stream_url_end_to_end() -> None:
+    bilibili.clear_bili_caches()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/frontend/finger/spi":
+            return httpx.Response(200, json={"code": 0, "data": {"b_3": "b3_vid", "b_4": "b4_vid"}})
+        if request.url.path == "/x/web-interface/nav":
+            return httpx.Response(
+                200,
+                json={
+                    "code": -101,
+                    "data": {
+                        "wbi_img": {
+                            "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                            "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+                        }
+                    },
+                },
+            )
+        if request.url.path == "/x/player/wbi/playurl":
+            assert "w_rid" in request.url.params
+            assert "wts" in request.url.params
+            return httpx.Response(
+                200,
+                json={
+                    "code": 0,
+                    "data": {
+                        "dash": {
+                            "video": [
+                                {"id": 80, "codecid": 7, "codecs": "avc1.640028", "baseUrl": "https://cdn/1080.m4s"},
+                                {"id": 64, "codecid": 7, "codecs": "avc1.64001f", "baseUrl": "https://cdn/720.m4s"},
+                            ]
+                        }
+                    },
+                },
+            )
+        raise AssertionError(f"Unexpected URL: {request.url}")
+
+    res = await bilibili.resolve_bilibili_video_stream_url(
+        "BV1TESTVIDEO",
+        123456,
+        target_qn=80,
+        transport=httpx.MockTransport(handler),
+    )
+    assert res["qn"] == 80
+    assert res["urls"] == ["https://cdn/1080.m4s"]
+
+
 def test_video_stream_proxy_range_auth_and_403_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BILITUNE_AUTH_TOKEN", "secret-video-token")
     task_id = "video_stream_test_1"
