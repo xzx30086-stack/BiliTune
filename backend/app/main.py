@@ -1660,9 +1660,20 @@ async def list_favorites_endpoint() -> list[FavFolder]:
 
 
 @app.get("/api/favorites/{media_id}/items", response_model=ExpandResult)
-async def list_favorite_items_endpoint(media_id: int) -> ExpandResult:
+async def list_favorite_items_endpoint(
+    media_id: int,
+    pn: Optional[int] = None,
+    ps: int = 20,
+) -> ExpandResult:
     try:
-        res = await bili_account.fetch_fav_folder_detail(media_id)
+        if pn is not None:
+            res = await bili_account.fetch_fav_folder_page(
+                media_id,
+                page=max(1, pn),
+                page_size=max(1, min(ps, 20)),
+            )
+        else:
+            res = await bili_account.fetch_fav_folder_detail(media_id)
         return _annotate_expand_ingested(res)
     except PermissionError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc

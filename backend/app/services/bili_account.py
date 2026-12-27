@@ -311,6 +311,89 @@ async def list_my_fav_folders(
             await active_client.aclose()
 
 
+def _parse_fav_medias(medias: Any) -> list[ExpandItem]:
+    items: list[ExpandItem] = []
+    if not isinstance(medias, list):
+        return items
+    for m in medias:
+        if not isinstance(m, dict):
+            continue
+        if int(m.get("type") or 0) != 2:
+            continue
+        title = str(m.get("title") or "").strip()
+        attr = int(m.get("attr") or 0)
+        if attr != 0 or title == "已失效视频":
+            continue
+        bvid = str(m.get("bvid") or m.get("bv_id") or "").strip()
+        if not bvid:
+            continue
+        upper = m.get("upper") if isinstance(m.get("upper"), dict) else {}
+        items.append(
+            ExpandItem(
+                bvid=bvid,
+                aid=int(m.get("id") or 0),
+                page=1,
+                title=title,
+                part_title="",
+                cover=bilibili._normalize_url(str(m.get("cover") or "")),
+                uploader_name=str(upper.get("name") or "").strip(),
+                duration_sec=int(m.get("duration") or 0),
+            )
+        )
+    return items
+
+
+async def fetch_fav_folder_page(
+    media_id: int,
+    page: int = 1,
+    page_size: int = 20,
+    client: Optional[httpx.AsyncClient] = None,
+) -> ExpandResult:
+    """按页拉取指定收藏夹单页有效视频条目（默认每页 20 条，显著降低大收藏夹加载耗时与 412 风控概率）。"""
+    pn = max(1, int(page or 1))
+    ps = max(1, min(int(page_size or 20), 20))
+    cookies = bilibili.load_saved_cookies()
+    owns_client = client is None
+    active_client = client or bilibili._build_client(cookies=cookies)
+    try:
+        await bilibili._ensure_finger_cookies(active_client)
+        resp = await _get_with_412_retry(
+            active_client,
+            "https://api.bilibili.com/x/v3/fav/resource/list",
+            params={
+                "media_id": media_id,
+                "pn": pn,
+                "ps": ps,
+                "platform": "web",
+            },
+            headers=_SPACE_HEADERS,
+            action="读取收藏夹内容",
+        )
+        payload = resp.json()
+        _raise_if_bili_error(payload, "读取收藏夹内容")
+        data = payload.get("data") or {}
+        info = data.get("info") if isinstance(data.get("info"), dict) else {}
+        folder_title = str(info.get("title") or "").strip() or f"收藏夹 {media_id}"
+        total_count = int(info.get("media_count") or 0)
+        medias = data.get("medias") if isinstance(data.get("medias"), list) else []
+        items = _parse_fav_medias(medias)
+        has_more = bool(data.get("has_more")) and bool(medias)
+
+        return ExpandResult(
+            kind="favorite",
+            title=folder_title,
+            source_fav_media_id=media_id,
+            items=items,
+            page=pn,
+            page_size=ps,
+            has_more=has_more,
+            total_count=total_count,
+        )
+    finally:
+        if owns_client:
+            await active_client.aclose()
+
+
 async def fetch_fav_folder_detail(
     media_id: int,
     max_items: int = 1000,

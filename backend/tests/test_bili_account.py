@@ -459,3 +459,52 @@ async def test_fav_folder_412_retry_and_recovery(
         assert [it.bvid for it in res.items] == ["BV1page1test1", "BV1page2test2"]
         assert pn2_attempts == 2
         assert spi_calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_fetch_fav_folder_page_single_page(isolated_bili_env: Path) -> None:
+    requested_pns: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/x/frontend/finger/spi":
+            return _json_response({"code": 0, "data": {"b_3": "b3", "b_4": "b4"}})
+        if request.url.path == "/x/v3/fav/resource/list":
+            qs = urllib.parse.parse_qs(request.url.query.decode())
+            pn = int(qs.get("pn", ["1"])[0])
+            requested_pns.append(pn)
+            return _json_response(
+                {
+                    "code": 0,
+                    "data": {
+                        "info": {"title": "超大收藏夹", "media_count": 120},
+                        "has_more": pn == 1,
+                        "medias": [
+                            {
+                                "id": pn,
+                                "type": 2,
+                                "attr": 0,
+                                "bvid": f"BV1page{pn}only0",
+                                "title": f"第{pn}页曲目",
+                                "duration": 180,
+                                "upper": {"name": "UP"},
+                            }
+                        ],
+                    },
+                }
+            )
+        raise AssertionError(f"Unexpected: {request.url}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        p1 = await bili_account.fetch_fav_folder_page(164063433, page=1, page_size=20, client=client)
+        assert p1.title == "超大收藏夹"
+        assert p1.page == 1
+        assert p1.has_more is True
+        assert p1.total_count == 120
+        assert [it.bvid for it in p1.items] == ["BV1page1only0"]
+        assert requested_pns == [1]
+
+        p2 = await bili_account.fetch_fav_folder_page(164063433, page=2, page_size=20, client=client)
+        assert p2.page == 2
+        assert p2.has_more is False
+        assert [it.bvid for it in p2.items] == ["BV1page2only0"]
+        assert requested_pns == [1, 2]

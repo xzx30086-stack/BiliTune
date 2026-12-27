@@ -205,8 +205,8 @@ export const api = {
     requestJson<QrLoginPoll>(`/api/account/qr/${encodeURIComponent(qrcodeKey)}`),
   logout: () => requestJson<{ ok: boolean }>('/api/account/logout', { method: 'POST' }),
   listFavFolders: () => requestJson<FavFolder[]>('/api/favorites'),
-  listFavItems: (mediaId: number) =>
-    requestJson<ExpandResult>(`/api/favorites/${mediaId}/items`),
+  listFavItems: (mediaId: number, pn = 1, ps = 20) =>
+    requestJson<ExpandResult>(`/api/favorites/${mediaId}/items?pn=${pn}&ps=${ps}`),
   expandInput: (url_or_bv: string) =>
     requestJson<ExpandResult>('/api/expand', {
       method: 'POST',

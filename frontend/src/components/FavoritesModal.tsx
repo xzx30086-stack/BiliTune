@@ -26,6 +26,7 @@ export const FavoritesModal: React.FC<Props> = ({
   const [activeMediaId, setActiveMediaId] = useState<number>(0);
   const [folderResult, setFolderResult] = useState<ExpandResult | null>(null);
   const [loadingItems, setLoadingItems] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,17 +53,63 @@ export const FavoritesModal: React.FC<Props> = ({
 
   useEffect(() => {
     if (!open || !activeMediaId) return;
+    let cancelled = false;
     setLoadingItems(true);
+    setLoadingMore(false);
     setError(null);
     api
-      .listFavItems(activeMediaId)
-      .then((res) => setFolderResult(res))
-      .catch((err: Error) => {
-        setError(err.message || '读取收藏夹内容失败');
-        setFolderResult(null);
+      .listFavItems(activeMediaId, 1, 20)
+      .then((res) => {
+        if (!cancelled) setFolderResult(res);
       })
-      .finally(() => setLoadingItems(false));
+      .catch((err: Error) => {
+        if (!cancelled) {
+          setError(err.message || '读取收藏夹内容失败');
+          setFolderResult(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingItems(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open, activeMediaId]);
+
+  const handleLoadMore = async () => {
+    if (!activeMediaId || !folderResult?.has_more || loadingMore) return;
+    const nextPage = (folderResult.page || 1) + 1;
+    const reqMediaId = activeMediaId;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const nextRes = await api.listFavItems(reqMediaId, nextPage, folderResult.page_size || 20);
+      setFolderResult((prev) => {
+        if (!prev || prev.source_fav_media_id !== reqMediaId) return prev;
+        const seen = new Set(prev.items.map((it) => `${it.bvid}:p${it.page || 1}`));
+        const merged = [...prev.items];
+        for (const it of nextRes.items) {
+          const k = `${it.bvid}:p${it.page || 1}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            merged.push(it);
+          }
+        }
+        return {
+          ...prev,
+          items: merged,
+          page: nextRes.page ?? nextPage,
+          page_size: nextRes.page_size ?? prev.page_size,
+          has_more: Boolean(nextRes.has_more),
+          total_count: nextRes.total_count || prev.total_count,
+        };
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '加载下一页失败');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -161,6 +208,14 @@ export const FavoritesModal: React.FC<Props> = ({
                 result={folderResult}
                 dedupeSkipIngested={settings.ingest_dedupe_mode === 'local_record'}
                 submitting={submitting}
+                hasMore={Boolean(folderResult.has_more)}
+                loadingMore={loadingMore}
+                totalCount={
+                  folderResult.total_count ||
+                  folders.find((f) => f.media_id === activeMediaId)?.media_count ||
+                  0
+                }
+                onLoadMore={handleLoadMore}
                 onCancel={onClose}
                 onSubmit={async (selectedItems, hasForce) => {
                   setSubmitting(true);

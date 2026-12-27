@@ -145,6 +145,10 @@ class ExpandResult(BaseModel):
     title: str = ""
     source_fav_media_id: int = 0
     items: list[ExpandItem] = Field(default_factory=list)
+    page: int = 1
+    page_size: int = 20
+    has_more: bool = False
+    total_count: int = 0
 
 
 class BatchItemRequest(BaseModel):

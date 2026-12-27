@@ -264,6 +264,10 @@ export interface ExpandResult {
   title: string;
   source_fav_media_id: number;
   items: ExpandItem[];
+  page?: number;
+  page_size?: number;
+  has_more?: boolean;
+  total_count?: number;
 }
 
 export interface BatchSubmitPayload {
