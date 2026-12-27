@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   AudioLines,
+  BookOpen,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -56,6 +57,7 @@ interface Props {
   defaultTranscribeEngine?: TranscribeEngine;
   defaultAlignEngine?: AlignEngineOption;
   onOpenAlignerSettings: () => void;
+  onOpenLyricsGuide?: () => void;
   onRelocateAudio?: () => Promise<boolean>;
   onSave: (nextLyrics: string, nextSource: string) => void | Promise<void>;
   onClose: () => void;
@@ -127,6 +129,7 @@ export const LyricsModal: React.FC<Props> = ({
   defaultTranscribeEngine,
   defaultAlignEngine,
   onOpenAlignerSettings,
+  onOpenLyricsGuide,
   onRelocateAudio,
   onSave,
   onClose,
@@ -474,13 +477,25 @@ export const LyricsModal: React.FC<Props> = ({
               当前来源：<span className="font-medium text-slate-700">{source || '手动编辑 / 暂无'}</span>
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onOpenLyricsGuide && (
+              <button
+                type="button"
+                onClick={onOpenLyricsGuide}
+                className="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-500 hover:text-pink-700 hover:bg-pink-50 inline-flex items-center gap-1 transition"
+                title="查看歌词工作台快捷键与功能引导"
+              >
+                <BookOpen className="w-3.5 h-3.5" /> 歌词引导
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* 主体双栏 */}
@@ -645,24 +660,21 @@ export const LyricsModal: React.FC<Props> = ({
                   <div className="text-xs font-semibold text-indigo-900">
                     是否以原曲歌词为参考？
                   </div>
-                  <p className="text-[11px] text-indigo-700 leading-relaxed">
-                    很多翻唱/二创只是变调、变速或换编曲，歌词并未大改。参考原曲歌词可一步精准对齐并保留双语翻译；若是全新填词或方言说书，则选纯声音时间轴。
-                  </p>
-                  <div className="flex flex-col gap-1.5 pt-0.5">
+                  <div className="flex flex-col gap-1.5">
                     <button
                       type="button"
                       onClick={handleConfirmUseOrigRef}
                       className="w-full py-1.5 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-medium text-left transition"
                     >
-                      ✓ 是，以原曲歌词为参考自动打轴
-                      {originalLyricsCandidate ? `（已预查：${originalLyricsSource || '曲库'}）` : '（自动检索原曲）'}
+                      ✓ 参考原曲歌词对齐
+                      {originalLyricsCandidate ? `（${originalLyricsSource || '已预查'}）` : '（自动搜索）'}
                     </button>
                     <button
                       type="button"
                       onClick={handleConfirmPureTimestamps}
                       className="w-full py-1.5 px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-indigo-200 text-indigo-800 text-[11px] font-medium text-left transition"
                     >
-                      ✗ 否，只切出 [mm:ss.xx] 纯声音时间轴（自己边听边打字）
+                      ✗ 仅生成纯声音时间轴
                     </button>
                   </div>
                 </div>
@@ -987,10 +999,7 @@ export const LyricsModal: React.FC<Props> = ({
                 {fallbackOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
               </button>
               {fallbackOpen && (
-                <div className="px-3 pb-3 pt-1 border-t border-slate-100 space-y-2">
-                  <p className="text-[11px] text-slate-500">
-                    仅在完全找不到歌词且不想手动填词时使用；翻唱/方言识别错字较多，识别后可在左侧播放校对或点「AI 校对错字」。
-                  </p>
+                <div className="px-3 pb-3 pt-2 border-t border-slate-100 space-y-2">
                   <select
                     value={transcribeEngine}
                     onChange={(e) => setTranscribeEngine(e.target.value as TranscribeEngine)}
@@ -1026,11 +1035,7 @@ export const LyricsModal: React.FC<Props> = ({
         <div className="flex items-center justify-between px-6 py-3 border-t border-slate-100 bg-slate-50/70 shrink-0">
           <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-            <span>
-              {isCompleted
-                ? '该曲目已入库：点击保存将直接原地更新已入库音频文件的内嵌歌词（不改动封面与音质）'
-                : '确认写入最终音频文件时才会应用此处修改'}
-            </span>
+            <span>{isCompleted ? '保存将原地更新已入库文件歌词' : '确认写入音乐库时应用'}</span>
           </div>
           <div className="flex items-center gap-2.5">
             <button

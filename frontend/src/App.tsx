@@ -47,7 +47,7 @@ import { EvidencePopover } from './components/EvidencePopover';
 import { QrLoginModal } from './components/QrLoginModal';
 import { ImportSelectModal } from './components/ImportSelectModal';
 import { FavoritesModal } from './components/FavoritesModal';
-import { OnboardingModal } from './components/OnboardingModal';
+import { OnboardingModal, type OnboardingSection } from './components/OnboardingModal';
 
 interface RowEditState {
   track_type: TrackType;
@@ -120,6 +120,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('llm');
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingSection, setOnboardingSection] = useState<OnboardingSection>('basic');
   const checkedOnboardingRef = useRef(false);
   const [qrLoginOpen, setQrLoginOpen] = useState(false);
   const [openFavAfterLogin, setOpenFavAfterLogin] = useState(false);
@@ -1645,14 +1646,16 @@ export default function App() {
           }}
           onOpenOnboarding={() => {
             setSettingsOpen(false);
+            setOnboardingSection('basic');
             setOnboardingOpen(true);
           }}
         />
       )}
 
-      {/* 使用引导模式弹窗（首次启动自动运行，之后可在设置中手动打开） */}
+      {/* 使用引导模式弹窗（分基础功能引导与歌词功能引导） */}
       <OnboardingModal
         open={onboardingOpen}
+        initialSection={onboardingSection}
         apiKeyConfigured={Boolean(settings?.llm_api_key?.trim())}
         alignerInstalled={Boolean(health?.aligner_installed)}
         onComplete={handleCompleteOnboarding}
@@ -1708,6 +1711,10 @@ export default function App() {
             setLyricsModalTask(null);
             setSettingsInitialTab('aligner');
             setSettingsOpen(true);
+          }}
+          onOpenLyricsGuide={() => {
+            setOnboardingSection('lyrics');
+            setOnboardingOpen(true);
           }}
           onRelocateAudio={() => handleRelocateSavedFile(activeLyricsTask)}
           onSave={async (nextLyrics, nextSource) => {
