@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   AudioLines,
@@ -14,6 +14,8 @@ import {
   Languages,
   Loader2,
   Mic,
+  PictureInPicture2,
+  RefreshCw,
   Search,
   Sparkles,
   Subtitles,
@@ -169,6 +171,12 @@ export const LyricsModal: React.FC<Props> = ({
   const [aiNotice, setAiNotice] = useState<string | null>(null);
   const [toolError, setToolError] = useState<string | null>(null);
 
+  const [showVideo, setShowVideo] = useState(false);
+  const [videoLoading, setVideoLoading] = useState(false);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [videoReloadKey, setVideoReloadKey] = useState(0);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
   useEffect(() => {
     if (open) {
       setText(lyricsText);
@@ -191,6 +199,10 @@ export const LyricsModal: React.FC<Props> = ({
       setExtractingContext(false);
       setAiNotice(null);
       setToolError(null);
+      setShowVideo(false);
+      setVideoLoading(false);
+      setVideoError(null);
+      setVideoReloadKey(0);
     }
   }, [
     open,
@@ -221,6 +233,12 @@ export const LyricsModal: React.FC<Props> = ({
       clearInterval(timer);
     };
   }, [open, aligningMode, taskId]);
+
+  useEffect(() => {
+    if ((!open || !showVideo) && document.pictureInPictureElement) {
+      document.exitPictureInPicture().catch(() => {});
+    }
+  }, [open, showVideo]);
 
   if (!open) return null;
 
@@ -585,6 +603,18 @@ export const LyricsModal: React.FC<Props> = ({
                 hasRawAudio={hasRawAudio}
                 lrcText={text}
                 lineMeta={lineMeta}
+                showVideo={showVideo}
+                onToggleShowVideo={() => {
+                  setShowVideo((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setVideoLoading(true);
+                      setVideoError(null);
+                    }
+                    return next;
+                  });
+                }}
+                videoRef={videoRef}
                 onChangeLrc={setText}
               />
             ) : (
@@ -631,6 +661,86 @@ export const LyricsModal: React.FC<Props> = ({
             )}
 
             {renderProgressCard()}
+
+            {/* 可选 720P 同步视频画面（按需流式代理，支持画中画悬浮） */}
+            {showVideo && (
+              <div className="relative rounded-xl overflow-hidden bg-slate-950 border border-slate-200 shadow-2xs aspect-video">
+                <video
+                  key={videoReloadKey}
+                  ref={videoRef}
+                  src={api.getTaskVideoStreamUrl(taskId)}
+                  muted
+                  playsInline
+                  preload="auto"
+                  onLoadStart={() => {
+                    setVideoLoading(true);
+                    setVideoError(null);
+                  }}
+                  onCanPlay={() => {
+                    setVideoLoading(false);
+                    setVideoError(null);
+                  }}
+                  onError={() => {
+                    setVideoLoading(false);
+                    setVideoError('视频流加载失败，请检查网络或重试');
+                  }}
+                  className="w-full h-full object-contain"
+                />
+
+                {videoLoading && !videoError && (
+                  <div className="absolute inset-0 flex items-center justify-center bg-slate-950/55 text-white text-xs gap-1.5 pointer-events-none">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    加载 720P 画面…
+                  </div>
+                )}
+
+                {videoError && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/85 text-slate-200 text-xs px-4 text-center">
+                    <span>{videoError}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVideoError(null);
+                        setVideoLoading(true);
+                        setVideoReloadKey((k) => k + 1);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] inline-flex items-center gap-1 transition"
+                    >
+                      <RefreshCw className="w-3 h-3" /> 重试
+                    </button>
+                  </div>
+                )}
+
+                <div className="absolute top-2 right-2 flex items-center gap-1">
+                  {typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const v = videoRef.current;
+                        if (!v) return;
+                        if (document.pictureInPictureElement === v) {
+                          document.exitPictureInPicture().catch(() => {});
+                        } else if (v.readyState >= 1) {
+                          v.requestPictureInPicture().catch(() => {});
+                        }
+                      }}
+                      className="p-1.5 rounded-lg bg-slate-900/65 hover:bg-slate-900/90 text-white/90 transition"
+                      title="画中画悬浮窗"
+                    >
+                      <PictureInPicture2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowVideo(false)}
+                    className="p-1.5 rounded-lg bg-slate-900/65 hover:bg-slate-900/90 text-white/90 transition"
+                    title="关闭同步视频"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* 步骤 ①：准备歌词 或 只打声音时间 */}
             <div className="p-3.5 rounded-xl bg-white border border-slate-200 space-y-2.5 shadow-2xs">

@@ -8,6 +8,7 @@ import {
   RotateCcw,
   RotateCw,
   Trash2,
+  Video,
   Volume2,
 } from 'lucide-react';
 import type { ConfidenceLevel, LineAlignmentMeta } from '../types';
@@ -23,6 +24,9 @@ interface Props {
   hasRawAudio: boolean;
   lrcText: string;
   lineMeta: LineAlignmentMeta[];
+  showVideo?: boolean;
+  onToggleShowVideo?: () => void;
+  videoRef?: React.RefObject<HTMLVideoElement | null>;
   onChangeLrc: (nextLrc: string) => void;
 }
 
@@ -89,6 +93,9 @@ export const LyricsSyncEditor: React.FC<Props> = ({
   hasRawAudio,
   lrcText,
   lineMeta,
+  showVideo = false,
+  onToggleShowVideo,
+  videoRef,
   onChangeLrc,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -187,13 +194,73 @@ export const LyricsSyncEditor: React.FC<Props> = ({
     }
   }, [rows.length, selectedIdx]);
 
+  const syncVideoWithAudio = useCallback(
+    (action?: 'play' | 'pause' | 'seek', overrideSec?: number) => {
+      const video = videoRef?.current;
+      const audio = audioRef.current;
+      if (!video || !audio) return;
+      const targetSec = overrideSec !== undefined ? overrideSec : audio.currentTime;
+      video.playbackRate = audio.playbackRate || playbackRate;
+
+      if (action === 'pause') {
+        video.pause();
+        if (video.readyState >= 1 && Number.isFinite(targetSec)) {
+          try {
+            video.currentTime = targetSec;
+          } catch {
+            // ignore seek error before metadata
+          }
+        }
+        return;
+      }
+
+      if (video.readyState >= 1 && Number.isFinite(targetSec)) {
+        if (action === 'seek' || Math.abs(video.currentTime - targetSec) > 0.12) {
+          try {
+            video.currentTime = targetSec;
+          } catch {
+            // ignore seek error
+          }
+        }
+      }
+
+      if (action === 'play' || (!audio.paused && video.paused)) {
+        video.play().catch(() => {});
+      }
+    },
+    [videoRef, playbackRate],
+  );
+
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
     audio.playbackRate = playbackRate;
-  }, [playbackRate]);
+    if (videoRef?.current) {
+      videoRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate, videoRef]);
 
-  // 播放时平滑更新毫秒时间，并检查 Tab 单句重听截止点
+  // 开启同步视频或视频元数据就绪时自动与当前音频时间与播放态对齐
+  useEffect(() => {
+    if (!showVideo || !videoRef?.current) return;
+    const video = videoRef.current;
+    const handleReady = () => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      syncVideoWithAudio(audio.paused ? 'pause' : 'play', audio.currentTime);
+    };
+    if (video.readyState >= 1) {
+      handleReady();
+    }
+    video.addEventListener('loadedmetadata', handleReady);
+    video.addEventListener('canplay', handleReady);
+    return () => {
+      video.removeEventListener('loadedmetadata', handleReady);
+      video.removeEventListener('canplay', handleReady);
+    };
+  }, [showVideo, videoRef, syncVideoWithAudio]);
+
+  // 播放时平滑更新毫秒时间，检查 Tab 单句重听截止点，并在漂移 > 120ms 时微调同步视频画面
   useEffect(() => {
     if (!playing) return;
     let rafId = 0;
@@ -205,26 +272,44 @@ export const LyricsSyncEditor: React.FC<Props> = ({
         if (replayEndMsRef.current !== null && nowMs >= replayEndMsRef.current) {
           replayEndMsRef.current = null;
           audio.pause();
+          syncVideoWithAudio('pause', audio.currentTime);
           return;
+        }
+        const video = videoRef?.current;
+        if (video && !video.seeking && video.readyState >= 2) {
+          if (Math.abs(video.currentTime - audio.currentTime) > 0.12) {
+            try {
+              video.currentTime = audio.currentTime;
+            } catch {
+              // ignore
+            }
+          }
+          if (video.paused && !audio.paused) {
+            video.play().catch(() => {});
+          }
         }
       }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [playing]);
+  }, [playing, videoRef, syncVideoWithAudio]);
 
-  const seekAndMaybePlay = useCallback((targetMs: number, shouldPlay = true) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    replayEndMsRef.current = null;
-    const clampedSec = Math.max(0, targetMs / 1000);
-    audio.currentTime = clampedSec;
-    setCurrentMs(Math.round(clampedSec * 1000));
-    if (shouldPlay) {
-      audio.play().catch(() => {});
-    }
-  }, []);
+  const seekAndMaybePlay = useCallback(
+    (targetMs: number, shouldPlay = true) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      replayEndMsRef.current = null;
+      const clampedSec = Math.max(0, targetMs / 1000);
+      audio.currentTime = clampedSec;
+      setCurrentMs(Math.round(clampedSec * 1000));
+      syncVideoWithAudio(shouldPlay ? 'play' : 'seek', clampedSec);
+      if (shouldPlay) {
+        audio.play().catch(() => {});
+      }
+    },
+    [syncVideoWithAudio],
+  );
 
   const togglePlay = useCallback(() => {
     const audio = audioRef.current;
@@ -232,10 +317,12 @@ export const LyricsSyncEditor: React.FC<Props> = ({
     replayEndMsRef.current = null;
     if (audio.paused) {
       audio.play().catch(() => {});
+      syncVideoWithAudio('play', audio.currentTime);
     } else {
       audio.pause();
+      syncVideoWithAudio('pause', audio.currentTime);
     }
-  }, []);
+  }, [syncVideoWithAudio]);
 
   // Tab 重听指定行（播到下一行时间戳自动暂停，光标保留在输入框内）
   const replayRowSegment = useCallback(
@@ -267,11 +354,13 @@ export const LyricsSyncEditor: React.FC<Props> = ({
       }
 
       replayEndMsRef.current = endMs;
-      audio.currentTime = safeStart / 1000;
+      const startSec = safeStart / 1000;
+      audio.currentTime = startSec;
       setCurrentMs(safeStart);
+      syncVideoWithAudio('play', startSec);
       audio.play().catch(() => {});
     },
-    [rows, hasRawAudio, durationMs],
+    [rows, hasRawAudio, durationMs, syncVideoWithAudio],
   );
 
   const focusRow = useCallback(
@@ -462,11 +551,18 @@ export const LyricsSyncEditor: React.FC<Props> = ({
               ref={audioRef}
               src={audioUrl}
               preload="metadata"
-              onPlay={() => setPlaying(true)}
-              onPause={() => setPlaying(false)}
+              onPlay={() => {
+                setPlaying(true);
+                syncVideoWithAudio('play');
+              }}
+              onPause={() => {
+                setPlaying(false);
+                syncVideoWithAudio('pause');
+              }}
               onEnded={() => {
                 replayEndMsRef.current = null;
                 setPlaying(false);
+                syncVideoWithAudio('pause');
               }}
               onLoadedMetadata={(e) => {
                 setDurationMs(Math.round(e.currentTarget.duration * 1000) || 0);
@@ -569,6 +665,22 @@ export const LyricsSyncEditor: React.FC<Props> = ({
               />
               空行自动跳听
             </label>
+
+            {onToggleShowVideo && (
+              <button
+                type="button"
+                onClick={onToggleShowVideo}
+                className={`px-2 py-0.5 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 border transition ${
+                  showVideo
+                    ? 'bg-pink-50 text-pink-700 border-pink-300'
+                    : 'bg-white text-slate-600 border-slate-200 hover:border-pink-300 hover:text-pink-700'
+                }`}
+                title="在右侧展开 720P 无声视频画面与音频同步播放"
+              >
+                <Video className="w-3 h-3" />
+                同步视频
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">

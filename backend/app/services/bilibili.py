@@ -643,3 +643,129 @@ async def download_cover_bytes(
         resp = await client.get(normalized, follow_redirects=True)
         resp.raise_for_status()
         return resp.content
+
+
+def _collect_stream_urls(item: dict[str, Any]) -> list[str]:
+    urls: list[str] = []
+    for key in ("baseUrl", "base_url", "url"):
+        val = str(item.get(key) or "").strip()
+        if val and val not in urls:
+            urls.append(val)
+    for key in ("backupUrl", "backup_url"):
+        raw_list = item.get(key)
+        if isinstance(raw_list, list):
+            for u in raw_list:
+                s = str(u or "").strip()
+                if s and s not in urls:
+                    urls.append(s)
+    return urls
+
+
+def select_best_avc_dash_video(
+    playurl_data: dict[str, Any],
+    *,
+    target_qn: int = 64,
+) -> dict[str, Any]:
+    """
+    从 B站 `playurl` 返回的 `data` 中挑选最适合浏览器 `<video>` 原生硬解的纯画面流：
+    1. 优先从 `dash.video` 中筛选 H.264 / AVC (`codecid == 7` 或 `codecs` 以 `avc1` 开头)；
+    2. 优先取 `id <= target_qn` 中清晰度最高的一档（默认 720P `qn=64` → 480P `32` → 360P `16`）；
+       若全部高于 `target_qn`，取最低的一档以节省带宽；
+    3. 若无 `dash.video`，回退 `durl[0]` 渐进式 MP4。
+    """
+    dash = playurl_data.get("dash")
+    dash_videos = dash.get("video") if isinstance(dash, dict) else None
+    if isinstance(dash_videos, list) and dash_videos:
+        valid_items = [
+            v for v in dash_videos if isinstance(v, dict) and _collect_stream_urls(v)
+        ]
+        if valid_items:
+            avc_items = [
+                v
+                for v in valid_items
+                if int(v.get("codecid") or 0) == 7
+                or str(v.get("codecs") or "").strip().lower().startswith("avc1")
+            ]
+            pool = avc_items if avc_items else valid_items
+            under_or_eq = [v for v in pool if int(v.get("id") or 0) <= target_qn]
+            if under_or_eq:
+                chosen = max(
+                    under_or_eq,
+                    key=lambda v: (int(v.get("id") or 0), int(v.get("bandwidth") or 0)),
+                )
+            else:
+                chosen = min(
+                    pool,
+                    key=lambda v: (int(v.get("id") or 0), int(v.get("bandwidth") or 0)),
+                )
+            urls = _collect_stream_urls(chosen)
+            return {
+                "urls": urls,
+                "qn": int(chosen.get("id") or 0),
+                "codecid": int(chosen.get("codecid") or 0),
+                "mime": str(chosen.get("mimeType") or chosen.get("mime_type") or "video/mp4"),
+            }
+
+    durl = playurl_data.get("durl")
+    if isinstance(durl, list) and durl and isinstance(durl[0], dict):
+        urls = _collect_stream_urls(durl[0])
+        if urls:
+            return {
+                "urls": urls,
+                "qn": int(playurl_data.get("quality") or 0),
+                "codecid": 7,
+                "mime": "video/mp4",
+            }
+
+    raise RuntimeError("B站 playurl 接口未返回可用的视频画面流")
+
+
+async def resolve_bilibili_video_stream_url(
+    bvid: str,
+    cid: int,
+    *,
+    aid: int = 0,
+    target_qn: int = 64,
+    proxy_url: str = "",
+    transport: Optional[httpx.AsyncBaseTransport] = None,
+) -> dict[str, Any]:
+    """
+    通过 B站 WBI `/x/player/wbi/playurl` 获取 720P H.264/AVC 纯画面流直链（供本地 Range 代理播放）。
+    """
+    if not bvid and not aid:
+        raise ValueError("缺少视频 bvid / aid，无法获取视频画面流")
+    if cid <= 0:
+        raise ValueError("缺少有效的视频 cid，无法获取视频画面流")
+
+    cookies = load_saved_cookies()
+    async with _build_client(proxy_url=proxy_url, cookies=cookies, transport=transport) as client:
+        await _ensure_device_fingerprint(client)
+        img_key, sub_key = await get_wbi_keys(client)
+
+        params: dict[str, Any] = {
+            "cid": int(cid),
+            "qn": int(target_qn),
+            "fnval": 16,
+            "fnver": 0,
+            "fourk": 0,
+        }
+        if bvid:
+            params["bvid"] = bvid.strip()
+        else:
+            params["avid"] = int(aid)
+
+        signed = enc_wbi(params, img_key, sub_key)
+        resp = await client.get(
+            "https://api.bilibili.com/x/player/wbi/playurl",
+            params=signed,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        if not isinstance(payload, dict) or payload.get("code") != 0:
+            msg = payload.get("message") if isinstance(payload, dict) else "响应格式异常"
+            raise RuntimeError(f"获取 B站 视频画面流失败：{msg}")
+
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise RuntimeError("B站 playurl 响应缺少 data 字段")
+        return select_best_avc_dash_video(data, target_qn=target_qn)

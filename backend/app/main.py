@@ -14,10 +14,11 @@ from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Optional
 
+import httpx
 import segno
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -92,7 +93,7 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-BiliTune-Token"],
 )
 
-_MEDIA_TOKEN_QUERY_PATH_RE = re.compile(r"^/api/tasks/[^/]+/(?:audio|cover-preview)$")
+_MEDIA_TOKEN_QUERY_PATH_RE = re.compile(r"^/api/tasks/[^/]+/(?:audio|cover-preview|video-stream)$")
 
 
 @app.middleware("http")
@@ -121,6 +122,8 @@ TASK_ORDER: list[str] = []
 MAX_COVER_CACHE_ITEMS = 60
 COVER_CACHE: OrderedDict[tuple[str, str], bytes] = OrderedDict()
 TASK_ALIGN_PROGRESS: dict[str, dict] = {}
+VIDEO_STREAM_CACHE: dict[str, dict] = {}
+VIDEO_STREAM_CACHE_TTL_SEC = 45 * 60
 
 
 def _cache_cover_put(key: tuple[str, str], data: bytes) -> None:
@@ -866,6 +869,7 @@ async def delete_task_endpoint(task_id: str) -> dict:
     if task_id in TASK_ORDER:
         TASK_ORDER.remove(task_id)
     _evict_task_cover_cache(task_id)
+    VIDEO_STREAM_CACHE.pop(task_id, None)
     temp_folder = get_temp_dir() / task_id
     shutil.rmtree(temp_folder, ignore_errors=True)
     _persist_tasks()
@@ -926,6 +930,145 @@ async def stream_task_audio_endpoint(task_id: str) -> FileResponse:
     }
     media_type = mime_map.get(ext, "application/octet-stream")
     return FileResponse(path=str(audio_path), media_type=media_type, filename=audio_path.name)
+
+
+async def _get_cached_video_stream_info(
+    task_id: str,
+    draft: TrackDraft,
+    *,
+    proxy_url: str = "",
+    force_refresh: bool = False,
+) -> dict:
+    now = time.monotonic()
+    if not force_refresh:
+        cached = VIDEO_STREAM_CACHE.get(task_id)
+        if cached and (now - float(cached.get("fetched_at") or 0.0)) < VIDEO_STREAM_CACHE_TTL_SEC:
+            return cached
+
+    if draft.video.cid <= 0 and draft.video.bvid:
+        target_ref = draft.video.webpage_url or draft.video.bvid
+        refreshed_ctx = await bilibili.fetch_video_context(target_ref)
+        draft.video.aid = refreshed_ctx.aid or draft.video.aid
+        draft.video.cid = refreshed_ctx.cid or draft.video.cid
+        _persist_tasks()
+
+    info = await bilibili.resolve_bilibili_video_stream_url(
+        draft.video.bvid,
+        draft.video.cid,
+        aid=draft.video.aid,
+        target_qn=64,
+        proxy_url=proxy_url,
+    )
+    entry = {
+        "urls": list(info.get("urls") or []),
+        "qn": int(info.get("qn") or 0),
+        "mime": str(info.get("mime") or "video/mp4"),
+        "fetched_at": now,
+    }
+    VIDEO_STREAM_CACHE[task_id] = entry
+    return entry
+
+
+@app.get("/api/tasks/{task_id}/video-stream")
+async def stream_task_video_endpoint(task_id: str, request: Request) -> StreamingResponse:
+    """
+    本地 HTTP Range 流式代理 B站 720P H.264/AVC 纯画面流（零落盘、自动补 Referer/Cookie、403 自动重刷）。
+    """
+    draft = TASKS.get(task_id)
+    if not draft:
+        raise HTTPException(status_code=404, detail="找不到该任务")
+    if not draft.video.bvid and not draft.video.aid:
+        raise HTTPException(status_code=400, detail="当前任务缺少 B站 视频标识，无法加载同步画面")
+
+    settings = load_settings()
+    proxy_url = (settings.proxy_url or "").strip()
+    range_header = (request.headers.get("range") or "").strip()
+    cookies = bilibili.load_saved_cookies()
+
+    upstream_headers = {
+        "User-Agent": bilibili.DEFAULT_USER_AGENT,
+        "Referer": bilibili.BILIBILI_REFERER,
+    }
+    if range_header:
+        upstream_headers["Range"] = range_header
+
+    client_kwargs: dict = {
+        "cookies": cookies,
+        "timeout": httpx.Timeout(30.0, connect=10.0),
+        "follow_redirects": True,
+    }
+    if proxy_url:
+        client_kwargs["proxy"] = proxy_url
+
+    last_error = "无法连接 B站 视频流"
+    for attempt in range(2):
+        force_refresh = attempt > 0
+        try:
+            stream_info = await _get_cached_video_stream_info(
+                task_id,
+                draft,
+                proxy_url=proxy_url,
+                force_refresh=force_refresh,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"解析 B站 同步视频流失败：{exc}") from exc
+
+        urls = stream_info.get("urls") or []
+        if not urls:
+            raise HTTPException(status_code=502, detail="未找到可用的 B站 视频流地址")
+
+        need_refresh = False
+        for candidate_url in urls:
+            client = httpx.AsyncClient(**client_kwargs)
+            try:
+                req = client.build_request("GET", candidate_url, headers=upstream_headers)
+                resp = await client.send(req, stream=True)
+            except Exception as exc:
+                await client.aclose()
+                last_error = str(exc)
+                continue
+
+            if resp.status_code in (200, 206):
+                passthrough_headers: dict[str, str] = {
+                    "Accept-Ranges": resp.headers.get("accept-ranges") or "bytes",
+                    "Cache-Control": "private, max-age=300",
+                }
+                for h_name in ("content-length", "content-range", "etag", "last-modified"):
+                    val = resp.headers.get(h_name)
+                    if val:
+                        passthrough_headers[h_name.title()] = val
+
+                media_type = resp.headers.get("content-type") or stream_info.get("mime") or "video/mp4"
+                if media_type == "application/octet-stream":
+                    media_type = "video/mp4"
+
+                async def _iter_chunks():
+                    try:
+                        async for chunk in resp.aiter_bytes(chunk_size=65536):
+                            yield chunk
+                    finally:
+                        await resp.aclose()
+                        await client.aclose()
+
+                return StreamingResponse(
+                    _iter_chunks(),
+                    status_code=resp.status_code,
+                    media_type=media_type,
+                    headers=passthrough_headers,
+                )
+
+            status_code = resp.status_code
+            await resp.aclose()
+            await client.aclose()
+            last_error = f"HTTP {status_code}"
+            if status_code in (403, 410):
+                need_refresh = True
+
+        if not need_refresh:
+            break
+        VIDEO_STREAM_CACHE.pop(task_id, None)
+
+    raise HTTPException(status_code=502, detail=f"拉取 B站 同步视频画面失败（{last_error}）")
 
 
 class UpdateTaskLyricsRequest(BaseModel):
@@ -1414,6 +1557,7 @@ async def confirm_task_endpoint(task_id: str, req: ConfirmTrackRequest) -> Track
             pass
         draft.raw_audio_path = ""
         _evict_task_cover_cache(task_id)
+        VIDEO_STREAM_CACHE.pop(task_id, None)
 
         _persist_tasks()
         return draft

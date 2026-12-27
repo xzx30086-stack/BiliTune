@@ -355,6 +355,7 @@ export const OnboardingModal: React.FC<Props> = ({
               <div className="space-y-2 text-xs text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl p-4 leading-relaxed">
                 <div>• <strong>「+ 插入下一句」</strong>：按当前音频播放进度，自动把新歌词行插入到当前播放位置的下一句并填好当前时间戳。</div>
                 <div>• <strong>单行与整体微调</strong>：每行右侧提供 <code className="bg-white px-1 rounded">±0.1s / ±0.5s</code> 与「设为当前时间」准星按钮；顶部支持整首歌统一平移及「AI 校对错字（锁时间轴）」。</div>
+                <div>• <strong>同步视频画面（720P）</strong>：点击播放器上的<strong>「同步视频」</strong>可在右侧实时流式播放无声视频画面（0 磁盘占用），支持 <code className="bg-white px-1 rounded">Space</code> 暂停定格核对硬字幕、<code className="bg-white px-1 rounded">Tab</code> 单句重播与右上角<strong>画中画悬浮</strong>。</div>
                 <div>• <strong>已入库随时重改</strong>：写入音乐库后仍可点击「编辑歌词」重新打轴或精修，保存时直接原地无损更新音频内嵌歌词及同名 <code className="bg-white px-1 rounded">.lrc</code>。</div>
               </div>
             </div>
