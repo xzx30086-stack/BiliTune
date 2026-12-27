@@ -350,29 +350,67 @@ export const LyricsSyncEditor: React.FC<Props> = ({
     [rows, onChangeLrc],
   );
 
-  // 空格键手动打轴快捷键监听
+  // 键盘快捷键监听：
+  // 1) tapMode 开启：空格打轴，↑/↓ 换行
+  // 2) 正常校对模式：播放时按空格 → 自动暂停并聚焦当前唱到的歌词输入框直接修改；暂停时按空格 → 继续播放
   useEffect(() => {
-    if (!tapMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       const target = e.target as HTMLElement | null;
       const isEditingText =
-        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
-      if (isEditingText) return;
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
 
-      if (e.code === 'Space') {
+      if (tapMode) {
+        if (isEditingText) return;
+        if (e.code === 'Space') {
+          e.preventDefault();
+          stampRowWithCurrentTime(selectedIdx, true);
+        } else if (e.code === 'ArrowDown') {
+          e.preventDefault();
+          setSelectedIdx((prev) => Math.min(rows.length - 1, prev + 1));
+        } else if (e.code === 'ArrowUp') {
+          e.preventDefault();
+          setSelectedIdx((prev) => Math.max(0, prev - 1));
+        }
+        return;
+      }
+
+      if (!hasRawAudio || isEditingText) return;
+      if (e.code === 'Space' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
-        stampRowWithCurrentTime(selectedIdx, true);
-      } else if (e.code === 'ArrowDown') {
-        e.preventDefault();
-        setSelectedIdx((prev) => Math.min(rows.length - 1, prev + 1));
-      } else if (e.code === 'ArrowUp') {
-        e.preventDefault();
-        setSelectedIdx((prev) => Math.max(0, prev - 1));
+        const audio = audioRef.current;
+        if (!audio) return;
+        if (!audio.paused) {
+          audio.pause();
+          const targetIdx =
+            activePlayingIdx >= 0
+              ? activePlayingIdx
+              : rows.length > 0
+              ? Math.min(selectedIdx, rows.length - 1)
+              : -1;
+          if (targetIdx >= 0) {
+            setSelectedIdx(targetIdx);
+            rowElRefs.current[targetIdx]?.scrollIntoView({
+              block: 'center',
+              behavior: 'smooth',
+            });
+            setTimeout(() => {
+              const inputEl = rowInputRefs.current[targetIdx];
+              if (inputEl) {
+                inputEl.focus();
+                const len = inputEl.value.length;
+                inputEl.setSelectionRange(len, len);
+              }
+            }, 20);
+          }
+        } else {
+          audio.play().catch(() => {});
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [tapMode, selectedIdx, rows.length, stampRowWithCurrentTime]);
+  }, [tapMode, hasRawAudio, activePlayingIdx, selectedIdx, rows.length, stampRowWithCurrentTime]);
 
   const jumpToNextLowConfidence = () => {
     if (lowConfidenceIndices.length === 0) return;
@@ -681,7 +719,7 @@ export const LyricsSyncEditor: React.FC<Props> = ({
                   </span>
                 )}
 
-                {/* 歌词文本输入（空行回车自动跳下一句试听填词） */}
+                {/* 歌词文本输入：改词自动暂停，按空格保存并继续播放（Shift+Space 输入空格） */}
                 <input
                   ref={(el) => {
                     rowInputRefs.current[idx] = el;
@@ -690,12 +728,38 @@ export const LyricsSyncEditor: React.FC<Props> = ({
                   value={row.text}
                   onFocus={() => {
                     setSelectedIdx(idx);
-                    if (autoPlayOnFocus && hasRawAudio && row.timeMs !== null && !tapMode) {
-                      seekAndMaybePlay(row.timeMs, true);
+                    if (tapMode) return;
+                    const audio = audioRef.current;
+                    if (!row.text.trim()) {
+                      if (autoPlayOnFocus && hasRawAudio && row.timeMs !== null) {
+                        seekAndMaybePlay(row.timeMs, true);
+                      }
+                    } else if (audio && !audio.paused) {
+                      audio.pause();
                     }
                   }}
-                  onChange={(e) => updateRow(idx, { text: e.target.value })}
+                  onChange={(e) => {
+                    const audio = audioRef.current;
+                    if (audio && !audio.paused) {
+                      audio.pause();
+                    }
+                    updateRow(idx, { text: e.target.value });
+                  }}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (
+                      !tapMode &&
+                      e.code === 'Space' &&
+                      !e.shiftKey &&
+                      !e.ctrlKey &&
+                      !e.altKey &&
+                      !e.metaKey
+                    ) {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                      audioRef.current?.play().catch(() => {});
+                      return;
+                    }
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       if (idx + 1 < rows.length) {
@@ -705,7 +769,7 @@ export const LyricsSyncEditor: React.FC<Props> = ({
                       }
                     }
                   }}
-                  placeholder="听这一句并输入歌词（回车跳下一句）…"
+                  placeholder="听这一句并输入歌词（空格暂停/继续，Shift+空格输入空格）…"
                   className="flex-1 min-w-0 bg-transparent text-xs text-slate-800 placeholder:text-slate-300 focus:outline-none focus:bg-white focus:ring-1 focus:ring-pink-400 rounded px-1.5 py-0.5"
                 />
 
