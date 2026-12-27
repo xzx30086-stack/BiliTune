@@ -119,6 +119,7 @@ export const LyricsSyncEditor: React.FC<Props> = ({
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const [tapMode, setTapMode] = useState(false);
   const [autoPlayOnFocus, setAutoPlayOnFocus] = useState(true);
+  const [followScroll, setFollowScroll] = useState(true);
   const [audioError, setAudioError] = useState<string | null>(null);
 
   const rows = useMemo(() => parseLrcToRows(lrcText), [lrcText]);
@@ -165,8 +166,8 @@ export const LyricsSyncEditor: React.FC<Props> = ({
     return out.sort((a, b) => a - b);
   }, [rowConfidenceMap]);
 
-  // 当前播放时间命中的歌词行
-  const activePlayingIdx = useMemo(() => {
+  // 当前播放时间命中的歌词行（双语同时间戳紧邻双行一并高亮）
+  const activePlayingIndices = useMemo(() => {
     let best = -1;
     for (let i = 0; i < rows.length; i++) {
       const t = rows[i].timeMs;
@@ -174,8 +175,47 @@ export const LyricsSyncEditor: React.FC<Props> = ({
         best = i;
       }
     }
-    return best;
+    if (best < 0) return [] as number[];
+    const targetMs = rows[best].timeMs;
+    const hit: number[] = [];
+    for (let i = best; i >= 0; i--) {
+      if (rows[i].timeMs !== null && Math.abs((rows[i].timeMs as number) - (targetMs as number)) <= 50) {
+        hit.unshift(i);
+      } else {
+        break;
+      }
+    }
+    return hit;
   }, [rows, currentMs]);
+
+  const activePlayingIdx = activePlayingIndices.length > 0 ? activePlayingIndices[0] : -1;
+
+  // 播放时自动平滑滚动到当前唱到的歌词行
+  useEffect(() => {
+    if (!playing || !followScroll || activePlayingIdx < 0) return;
+    rowElRefs.current[activePlayingIdx]?.scrollIntoView({
+      block: 'center',
+      behavior: 'smooth',
+    });
+  }, [playing, followScroll, activePlayingIdx]);
+
+  const firstTimestampRowIdx = useMemo(
+    () => rows.findIndex((r) => r.timeMs !== null),
+    [rows],
+  );
+
+  const nextUpcomingRow = useMemo(() => {
+    const startSearch =
+      activePlayingIndices.length > 0
+        ? activePlayingIndices[activePlayingIndices.length - 1] + 1
+        : 0;
+    for (let i = startSearch; i < rows.length; i++) {
+      if (rows[i].timeMs !== null && rows[i].text.trim()) {
+        return rows[i];
+      }
+    }
+    return null;
+  }, [rows, activePlayingIndices]);
 
   useEffect(() => {
     if (selectedIdx >= rows.length && rows.length > 0) {
@@ -433,6 +473,54 @@ export const LyricsSyncEditor: React.FC<Props> = ({
             {audioError && (
               <div className="text-[11px] text-red-600">{audioError}</div>
             )}
+
+            {/* 实时时间轴同步核对条（一眼核对当前唱词与下一句预告） */}
+            {rows.length > 0 && (
+              <div className="rounded-lg bg-slate-900 text-white px-3 py-2 flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  {activePlayingIndices.length > 0 ? (
+                    <>
+                      <div className="text-xs font-semibold text-pink-300 truncate">
+                        {rows[activePlayingIndices[0]]?.text || '（空白时间轴行 · 请填词）'}
+                      </div>
+                      {activePlayingIndices.length > 1 && rows[activePlayingIndices[1]]?.text ? (
+                        <div className="text-[11px] text-slate-300 truncate">
+                          {rows[activePlayingIndices[1]].text}
+                        </div>
+                      ) : nextUpcomingRow ? (
+                        <div className="text-[11px] text-slate-400 truncate">
+                          下一句 {formatMsShort(nextUpcomingRow.timeMs ?? 0)}：{nextUpcomingRow.text}
+                        </div>
+                      ) : null}
+                    </>
+                  ) : (
+                    <div className="text-xs text-slate-400 truncate">
+                      {firstTimestampRowIdx >= 0
+                        ? `前奏中 · 首句将在 ${formatMsShort(rows[firstTimestampRowIdx].timeMs ?? 0)} 进唱：${rows[firstTimestampRowIdx].text || '（空行）'}`
+                        : '暂无时间戳 · 可先打轴或开启「空格键手动打轴」'}
+                    </div>
+                  )}
+                </div>
+                {firstTimestampRowIdx >= 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetRow =
+                        rows[selectedIdx]?.timeMs !== null && rows[selectedIdx]?.timeMs !== undefined
+                          ? rows[selectedIdx]
+                          : rows[firstTimestampRowIdx];
+                      const startMs = Math.max(0, (targetRow.timeMs ?? 0) - 500);
+                      setFollowScroll(true);
+                      seekAndMaybePlay(startMs, true);
+                    }}
+                    className="px-2.5 py-1 rounded-md bg-pink-600 hover:bg-pink-500 text-white text-[11px] font-medium shrink-0 inline-flex items-center gap-1 transition"
+                    title="从当前选中句（或首句）提前 0.5 秒开始按时间轴同步播放核对"
+                  >
+                    <Play className="w-3 h-3" /> 按时间轴试听
+                  </button>
+                )}
+              </div>
+            )}
           </>
         ) : (
           <div className="text-xs text-slate-400 flex items-center gap-1.5">
@@ -472,6 +560,16 @@ export const LyricsSyncEditor: React.FC<Props> = ({
                 打当前行时间 (Space) → 第 {selectedIdx + 1} 行
               </button>
             )}
+
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={followScroll}
+                onChange={(e) => setFollowScroll(e.target.checked)}
+                className="rounded border-slate-300 text-pink-600 focus:ring-pink-500"
+              />
+              跟随滚动
+            </label>
 
             <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
               <input
@@ -523,7 +621,7 @@ export const LyricsSyncEditor: React.FC<Props> = ({
             const meta = rowConfidenceMap.get(idx);
             const isLow = meta?.confidence === 'low';
             const isSelected = idx === selectedIdx;
-            const isPlayingRow = idx === activePlayingIdx;
+            const isPlayingRow = activePlayingIndices.includes(idx);
 
             return (
               <div
